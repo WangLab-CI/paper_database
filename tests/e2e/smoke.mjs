@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SITE = path.resolve(here, '../../site');
+const SITE = process.env.SITE_DIR || path.resolve(here, '../../site');
 const LIBS = process.env.LIBS_DIR;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
 

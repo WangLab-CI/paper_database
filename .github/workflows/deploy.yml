@@ -68,6 +68,8 @@ jobs:
           if '__SUPABASE_URL__' in s:
               print('::warning::SUPABASE_URL variable not set - the site will show "not configured"')
           EOF
+      - name: Version scripts and stylesheets so browsers load the new files
+        run: node scripts/version-assets.mjs site "${GITHUB_SHA::7}"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
