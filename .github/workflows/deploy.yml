@@ -33,13 +33,12 @@ jobs:
           node-version: 22
       - name: Parser unit tests
         run: npm test
-      - name: Schema + row-level-security tests (portal and to-do)
+      - name: Schema + row-level-security tests
         env:
           PGPASSWORD: postgres
         run: |
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -q \
-            -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f supabase/todo_schema.sql \
-            -f supabase/schema.sql -f supabase/todo_schema.sql -f tests/test_rls.sql -f tests/test_todo_rls.sql
+            -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f supabase/schema.sql -f tests/test_rls.sql
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

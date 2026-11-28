@@ -4,17 +4,14 @@
 const uuid = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 
-// ?as=b signs in as the student (member) instead of the PI (admin).
-const ME = new URLSearchParams(location.search).get('as') === 'b'
-  ? '00000000-0000-0000-0000-00000000000b' : '00000000-0000-0000-0000-00000000000a';
+const ME = '00000000-0000-0000-0000-00000000000a';
 const DB = window.__MOCK_DB__ = {
   profiles: [
-    { id: '00000000-0000-0000-0000-00000000000a', email: 'pi@lab.org', full_name: 'Test PI', role: 'admin', created_at: now() },
+    { id: ME, email: 'pi@lab.org', full_name: 'Test PI', role: 'admin', created_at: now() },
     { id: '00000000-0000-0000-0000-00000000000b', email: 'stu@lab.org', full_name: 'Student B', role: 'member', created_at: now() },
     { id: '00000000-0000-0000-0000-00000000000c', email: 'new@x.org', full_name: 'Newcomer', role: 'pending', created_at: now() },
   ],
   allowlist: [{ email: 'pi@lab.org', role: 'admin', created_at: now() }, { email: 'stu@lab.org', role: 'member', created_at: now() }],
-  todo_items: [], todo_members: [], todo_editors: [],
   papers: [], paper_notes: [], paper_links: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
 };
 const P1 = uuid(), P2 = uuid(), PR1 = uuid();
@@ -37,12 +34,9 @@ const DEFAULTS = {
   products: () => ({ id: uuid(), aliases: [], tags: [], notes: '', created_by: ME, created_at: now(), updated_at: now() }),
   product_projects: () => ({ created_at: now() }),
   product_events: () => ({ id: uuid(), payload: {}, created_by: ME, created_at: now() }),
-  todo_items: () => ({ id: uuid(), details: '', due_date: null, done: false, done_at: null, done_by: null, created_by: ME, created_at: now(), updated_at: now() }),
-  todo_members: () => ({ updated_by: ME, updated_at: now() }),
-  todo_editors: () => ({ granted_by: ME, created_at: now() }),
   paper_links: () => ({ created_by: ME, created_at: now(), score: null, shared: null, note: null }),
 };
-const UNIQUE = { papers: [['id'], ['doi'], ['pmid'], ['arxiv_id']], paper_links: [['source_id', 'target_id', 'kind']], product_events: [['product_id', 'external_id']], product_projects: [['product_id', 'project_id']], paper_notes: [['paper_id', 'user_id']], project_papers: [['project_id', 'paper_id']], allowlist: [['email']], todo_members: [['user_id']], todo_editors: [['page_user', 'editor']] };
+const UNIQUE = { papers: [['id'], ['doi'], ['pmid'], ['arxiv_id']], paper_links: [['source_id', 'target_id', 'kind']], product_events: [['product_id', 'external_id']], product_projects: [['product_id', 'project_id']], paper_notes: [['paper_id', 'user_id']], project_papers: [['project_id', 'paper_id']], allowlist: [['email']] };
 
 function snapshot(p, note) {
   const { last_change_note, version, created_at, updated_at, last_edited_by, ...snap } = p;
@@ -155,10 +149,6 @@ class Q {
       for (const r of rows) {
         const before = structuredClone(r);
         Object.assign(r, this.payload);
-        if (this.t === 'todo_items') {   // mimic todo_item_stamp()
-          r.created_by = before.created_by;
-          if (r.done && !before.done) { r.done_at = now(); r.done_by = ME; } else if (!r.done) { r.done_at = null; r.done_by = null; }
-        }
         if (this.t === 'projects') {
           if (CONTENT.some((k) => JSON.stringify(before[k]) !== JSON.stringify(r[k]))) { r.version = before.version + 1; r.updated_at = now(); snapshot(r, r.last_change_note); }
           else r.version = before.version;
@@ -183,7 +173,7 @@ class Q {
 }
 
 export function createClient() {
-  const session = { user: { id: ME, email: DB.profiles.find((x) => x.id === ME).email } };
+  const session = { user: { id: ME, email: 'pi@lab.org' } };
   let listener = null;
   // Simulate a signed-out visitor returning from an expired email link.
   const signedOut = /error_code=/.test(location.hash);
