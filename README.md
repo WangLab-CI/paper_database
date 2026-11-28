@@ -110,6 +110,8 @@ tests/                parser unit tests, SQL/RLS tests, browser smoke test
 - SQL/RLS tests: against any Postgres 15+, run `psql -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f tests/test_rls.sql -f tests/test_access_log.sql`. CI runs this on every push.
 - Browser smoke test: `LIBS_DIR=… node tests/e2e/smoke.mjs` drives every page against an in-memory mock of Supabase. See the header of `tests/e2e/smoke.mjs`.
 
+On deploy, `scripts/version-assets.mjs` adds `?v=<commit>` to every local script, stylesheet and module import, so browsers fetch the new files after an update instead of mixing a new page with old cached scripts.
+
 Schema changes: edit `supabase/schema.sql` so it stays idempotent (re-runnable), then re-run it in the SQL Editor.
 
 ## Technology tracking (daily job)
