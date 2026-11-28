@@ -414,6 +414,46 @@ try {
   ok('insights: foundational / emerging / suggested works; add to library');
   await shot('insights-missing');
 
+  // access log (admin only)
+  if (!(await page.evaluate(() => window.__MOCK_DB__.access_log.some((r) => r.event === 'sign_in' && r.email === 'pi@lab.org'))))
+    throw new Error('sign-in was not logged');
+  await page.waitForSelector('#nav-access:not([hidden])');
+  await page.route('https://ipapi.co/**', (route) => {
+    const ip = route.request().url().split('/')[3];
+    const body = ip === '198.51.100.23' ? { error: true, reason: 'RateLimited' }
+      : { city: 'Cambridge', region: 'England', country_name: 'United Kingdom', org: 'University of Cambridge' };
+    route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
+  });
+  await page.route('https://ipwho.is/**', (route) => route.fulfill({ status: 200, contentType: 'application/json',
+    headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ success: true, city: 'Ashburn', region: 'Virginia', country: 'United States', connection: { org: 'Example Hosting' } }) }));
+  await go('#/access?days=7');
+  await page.waitForSelector('#people tr.row-warn:has-text("new@x.org")');
+  await page.waitForSelector('#people td:has-text("Safari 18 · macOS")');
+  await page.waitForSelector('#people td:has-text("script / API client")');
+  if (await page.locator('#events td:has-text("10.0.0.4")').count()) throw new Error('7-day window should exclude the 60-day-old entry');
+  await page.selectOption('#f-event', 'sign_in');
+  await page.waitForFunction(() => [...document.querySelectorAll('#events tbody tr')].every((tr) => tr.innerText.includes('Sign-in')));
+  await page.selectOption('#f-event', '');
+  await page.fill('#f-q', '131.111');
+  await page.waitForFunction(() => document.querySelectorAll('#events tbody tr').length === 2);
+  await page.fill('#f-q', '');
+  await page.waitForFunction(() => document.querySelectorAll('#events tbody tr').length > 2);
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#csv')]);
+  const csv = fs.readFileSync(await dl.path(), 'utf8');
+  if (!csv.startsWith('time_utc,name,email') || !csv.includes('new@x.org')) throw new Error('CSV export: ' + csv.slice(0, 300));
+  await page.click('#geo');
+  await page.click('.modal [data-a=yes]');
+  await page.waitForSelector('#people td:has-text("Cambridge, England, United Kingdom")');
+  await page.waitForSelector('#people td:has-text("Ashburn, Virginia, United States")');
+  await page.waitForSelector('#auth-records td:has-text("login")');
+  await page.waitForSelector('#auth-records td:has-text("Safari 18 · macOS")');
+  ok('access log: sign-in recorded; people, filters, CSV, location lookup, Supabase records');
+  await shot('access');
+  await go('#/access?days=90');
+  await page.waitForSelector('#events td:has-text("10.0.0.4")');
+  if (await page.locator('#geo').count()) throw new Error('private address must not be offered for lookup');
+  ok('access log: longer period; private addresses not sent for lookup');
+
   await go('#/me');
   await page.fill('#me [name=full_name]', 'Renamed PI');
   await page.click('#me button');

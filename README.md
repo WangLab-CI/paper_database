@@ -21,6 +21,9 @@ A members-only web portal where the lab keeps its **paper library**, develops **
 | **Add by web link** | Paste any article URL (Import page or a project's direct-relevance box). The DOI/PMID is read from the link itself, from publisher patterns (Nature IDs, Elsevier PII via Crossref), from the page's citation tags via the optional `resolve-url` function, or finally from a Crossref title search where you pick the match. |
 | **Graph** | An interactive network of papers, projects, concepts (tags) and people. Filter by node type, hide rarely used concepts, double-click a node to show only its neighbourhood (1–4 hops), and click through to a paper or project. |
 | **Admin** | Manage the allowlist, approve people who are waiting, and set roles (member/admin). |
+| **Access log** (admins only) | Every sign-in, visit (first page load per browser tab) and sign-out on the portal and the [to-do site](https://wanglab-ci.github.io/todo/): time, person, role at the time, IP address, country (if the platform supplies it) and browser/OS. People who signed in but are not on the allowlist are flagged **no access**. Per-person summary, filters, CSV export. **Approximate location:** an admin can click a button to look up city, region and network operator for the IP addresses (sent to ipapi.co, fallback ipwho.is); private addresses are never sent. Also shows Supabase's own sign-in records and current sessions. Members are told about the logging on the sign-in page. |
+
+The lab's to-do lists are a separate site, [wanglab-ci.github.io/todo](https://wanglab-ci.github.io/todo/) ([WangLab-CI/todo](https://github.com/WangLab-CI/todo)). It uses this Supabase project, the same allowlist and the same sign-in; the portal's top bar links to it.
 
 ## One-time setup (about 20 minutes)
 
@@ -68,8 +71,20 @@ In Zotero, right-click a collection → **Export Collection…** → format **Bi
 | Edit own notes, ratings and timeline posts | ✓ | ✓ |
 | Delete papers or projects | ones they created / lead | all |
 | Manage allowlist and roles | | ✓ |
+| See the access log | | ✓ |
 
 Project edits are never lost. All versions are kept in `project_versions`, and the database rejects any direct writes to that table.
+
+## Access log
+
+Stored in `public.access_log`. User, role and time are filled in by a database trigger from the signed-in session, and IP address, country and browser from the request headers, so the web page does not supply them and a member cannot log entries as someone else. (The IP is taken from `cf-connecting-ip`, `x-real-ip` or the first `x-forwarded-for` address, in that order. If only `x-forwarded-for` is present, someone hand-crafting API requests could put a false address first.) Entries cannot be edited (except the looked-up location) or deleted through the API, and only admins can read them. Entries older than 12 months are deleted automatically; change `interval '12 months'` in `access_log_prune()` in `schema.sql` to keep them for a different period.
+
+Notes:
+- **Location** from an IP address is approximate: often the city where the internet provider routes traffic, and for university or VPN connections the institution's location. Country comes from the `cf-ipcountry` header if Supabase's network passes it on; otherwise it appears after a lookup.
+- **Supabase sign-in records** come from `auth.audit_log_entries` and `auth.sessions`. If the project keeps its auth audit log outside the database (Supabase → Authentication → Audit logs), the first table is empty; view the records there instead.
+- **Data protection:** logging IP addresses is personal-data processing. The sign-in page tells members what is recorded, who can see it and for how long. Check that this, and the 12-month retention, match your institute's policy.
+
+To enable it on an existing installation, re-run `supabase/schema.sql` in the SQL Editor.
 
 ## Backups
 Supabase's free tier keeps daily backups for a limited period. For a lab archive, use **Database → Backups** or run `pg_dump` with the connection string from Project Settings → Database. The portal's **Export BibTeX** button exports the library.
@@ -92,7 +107,7 @@ tests/                parser unit tests, SQL/RLS tests, browser smoke test
 
 - Run locally: put your Supabase URL and key in `site/js/config.js` (don't commit them), run `npm run serve`, and add `http://localhost:8000` to Supabase's Redirect URLs.
 - `npm test` runs the parser unit tests.
-- SQL/RLS tests: against any Postgres 15+, run `psql -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f tests/test_rls.sql`. CI runs this on every push.
+- SQL/RLS tests: against any Postgres 15+, run `psql -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f tests/test_rls.sql -f tests/test_access_log.sql`. CI runs this on every push.
 - Browser smoke test: `LIBS_DIR=… node tests/e2e/smoke.mjs` drives every page against an in-memory mock of Supabase. See the header of `tests/e2e/smoke.mjs`.
 
 Schema changes: edit `supabase/schema.sql` so it stays idempotent (re-runnable), then re-run it in the SQL Editor.
