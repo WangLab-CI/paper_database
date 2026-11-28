@@ -41,6 +41,16 @@ The lab's to-do lists are a separate site, [wanglab-ci.github.io/todo](https://w
 - **URL Configuration:** set **Site URL** to `https://wanglab-ci.github.io/paper_database/` and add the same URL under **Redirect URLs**.
 - **GitHub sign-in (recommended):** at GitHub → Settings → Developer settings → OAuth Apps → New, set the callback URL to `https://<project-ref>.supabase.co/auth/v1/callback`. Paste the app's Client ID and Secret into Supabase under **Providers → GitHub**. Members are matched by their GitHub **primary email**.
 - **Email link:** this is enabled by default, but Supabase's built-in mail server only sends a handful of emails per hour and only to your own team. For real use, set up **custom SMTP** under **Authentication → Emails → SMTP settings**, using your institute's mail server or a service such as Resend, Postmark or SendGrid.
+- **Email template (needed for institutional email):** mail-security scanners (e.g. Microsoft Defender Safe Links) open every link in incoming mail. Supabase's default link signs in as soon as it is opened, so the scanner uses it up and the member sees "link already used or expired". In Supabase → **Authentication → Emails → Templates**, replace the body of both **Magic Link** and **Confirm signup** with:
+  ```html
+  <h2>Sign in to the lab portal</h2>
+  <p>Your sign-in code:</p>
+  <p style="font-size:28px;font-weight:bold;letter-spacing:4px">{{ .Token }}</p>
+  <p>Type this code on the sign-in page, or open this link and click <b>Finish signing in</b>:</p>
+  <p><a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email">Open the sign-in page</a></p>
+  <p>The code and link work once and expire after an hour. If you did not ask to sign in, ignore this email.</p>
+  ```
+  The link now opens a page with a **Finish signing in** button; the one-time token is spent only when the member clicks it, which a scanner does not do. `{{ .RedirectTo }}` returns people to the site they signed in from (portal or to-do site).
 - **Optional:** to stop strangers creating accounts at all, turn off "Allow new users to sign up" and invite people from **Authentication → Users → Invite**. The allowlist already blocks any data access for unlisted users.
 
 ### 3. Configure GitHub Pages

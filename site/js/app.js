@@ -92,8 +92,8 @@ function authReturnError() {
   window.__AUTH_RETURN = '';
   history.replaceState(null, '', location.pathname);
   if (code === 'otp_expired')
-    return 'That sign-in link had already been used or expired. Institutional mail scanners often open links before you do — ' +
-      'request a new email and type the 6-digit code instead of clicking the link.';
+    return 'That sign-in link had already been used or expired. Institutional mail scanners often open links before you do. ' +
+      'Request a new email below; if it shows a 6-digit code, type the code instead of clicking the link.';
   let desc = (p.get('error_description') || code).replace(/\+/g, ' ');
   try { desc = decodeURIComponent(desc); } catch { /* keep as is */ }
   if (/exchange external code/i.test(desc))
@@ -102,8 +102,37 @@ function authReturnError() {
   return `Sign-in failed: ${desc}`;
 }
 
+// Email links carry ?token_hash=… (see README → Email sign-in). Opening the
+// link only shows a button; the one-time token is spent when the person
+// clicks it. Mail scanners that open links to check them never click, so
+// they no longer use up the link.
+const LINK_TYPES = ['email', 'magiclink', 'signup', 'invite', 'recovery', 'email_change'];
+function confirmLinkScreen(tokenHash, type) {
+  document.getElementById('topbar').hidden = true;
+  app.className = 'view-login';
+  app.innerHTML = `
+    <div class="login card">
+      <h1>📚 ${esc(labName)}</h1>
+      <p>Click the button to finish signing in.</p>
+      <button class="primary wide" id="finish">Finish signing in</button>
+      <p class="muted small">This step stops institutional email scanners, which open links to check them, from using up your sign-in link.</p>
+      <p class="muted small access-notice">${ACCESS_NOTICE}</p>
+    </div>`;
+  app.querySelector('#finish').onclick = async (e) => {
+    e.target.disabled = true;
+    const { error } = await sb.auth.verifyOtp({ token_hash: tokenHash, type: LINK_TYPES.includes(type) ? type : 'email' });
+    history.replaceState(null, '', location.pathname + '#/');
+    if (error) loginScreen(/expired|invalid|not found/i.test(error.message)
+      ? 'That sign-in link has expired or was already used. Request a new email below.'
+      : `Sign-in failed: ${error.message}`);
+    // on success, onAuthStateChange(SIGNED_IN) takes over
+  };
+}
+
 function loginScreen(msg = '') {
   loginShown = true;
+  const link = new URLSearchParams(location.search);
+  if (link.get('token_hash') && !msg) return confirmLinkScreen(link.get('token_hash'), link.get('type'));
   document.getElementById('topbar').hidden = true;
   const redirect = location.origin + location.pathname;
   msg = msg || authReturnError();
@@ -208,7 +237,7 @@ async function onSession(session) {
   document.getElementById('nav-admin').hidden = data.role !== 'admin';
   document.getElementById('nav-access').hidden = data.role !== 'admin';
   // Clean OAuth/magic-link tokens out of the URL
-  if (/access_token|code=/.test(location.href)) history.replaceState(null, '', location.pathname + '#/');
+  if (/access_token|code=|token_hash=/.test(location.href)) history.replaceState(null, '', location.pathname + '#/');
   route();
 }
 

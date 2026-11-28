@@ -123,6 +123,19 @@ try {
   errors.length = 0;   // the wrong-code toast is an expected error
   ok('expired link explained; 6-digit code sign-in works');
 
+  // email link (token_hash): opening it spends nothing; the button does
+  await page.goto(BASE + '?token_hash=used-hash&type=email');
+  await page.click('#finish');
+  await page.waitForSelector('text=expired or was already used');
+  if (new URL(page.url()).search) throw new Error('token_hash should be removed from the address');
+  await page.goto(BASE + '?token_hash=good-hash&type=email');
+  await page.waitForSelector('text=Finish signing in');
+  if (await page.evaluate(() => document.querySelector('#topbar').hidden === false)) throw new Error('should not be signed in before the click');
+  await page.click('#finish');
+  await page.waitForSelector('text=Welcome');
+  errors.length = 0;
+  ok('email link needs a click to sign in (mail scanners cannot use it up); used link explained');
+
   await go('#/');
   await page.waitForSelector('text=Welcome');
   ok('home renders, admin logged in');
