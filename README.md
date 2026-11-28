@@ -22,6 +22,39 @@ A members-only web portal where the lab keeps its **paper library**, develops **
 | **Graph** | An interactive network of papers, projects, concepts (tags) and people. Filter by node type, hide rarely used concepts, double-click a node to show only its neighbourhood (1–4 hops), and click through to a paper or project. |
 | **Admin** | Manage the allowlist, approve people who are waiting, and set roles (member/admin). |
 
+## Lab To-do (second site)
+
+A separate site at **https://wanglab-ci.github.io/paper_database/todo/** for the to-do lists recorded during group meetings. It uses the same Supabase project, member allowlist and sign-in as the paper portal; signing in to one signs you in to the other.
+
+| Area | What it does |
+|---|---|
+| **Board** | One column per member, in that member's colour. Type a to-do into a member's column during the meeting and press Enter. Items are recorded under the **meeting date** shown at the top (today by default; pick an earlier date to enter items from a past meeting). Members tick items off as they complete them; who ticked it and when is recorded. Optional due dates; overdue items are shown in red. |
+| **Member page** | One member's full list: open items, completed items, details, and a filter by meeting. |
+| **Meetings** | Every meeting date with the items recorded at it and how many are done. **Copy as text** gives a plain-text list for minutes or email. |
+| **Colours & access** | Each member's colour (16-colour palette, or any custom colour). Identical or very similar colours (CIE76 ΔE < 15) are flagged, so a clash can be fixed. Shows who can edit which list; admins can grant extra edit access. |
+
+Who can do what (enforced by Row Level Security in `supabase/todo_schema.sql`, not by the web page):
+
+| | member | admin |
+|---|---|---|
+| Read every member's list | ✓ | ✓ |
+| Add, edit, tick off items on **own** list | ✓ | ✓ |
+| Add, edit, tick off items on **another** member's list | only if an admin granted it | ✓ |
+| Delete an item | only items they added | all |
+| Change colour | own | anyone's |
+| Grant / remove edit access to a list | | ✓ |
+
+Lab membership (who can see the site at all) and admin roles are managed on the paper portal's **Admin** page.
+
+Other members' ticks appear without reloading if Supabase Realtime is on (the schema adds the tables to the `supabase_realtime` publication); otherwise the page refreshes every minute and whenever the tab is reopened.
+
+### Setup (once, about 2 minutes)
+1. Supabase → **SQL Editor**: paste the whole of [`supabase/todo_schema.sql`](supabase/todo_schema.sql) and run it. It requires `supabase/schema.sql` to have been run first, and is safe to re-run.
+2. Supabase → **Authentication → URL Configuration → Redirect URLs**: add `https://wanglab-ci.github.io/paper_database/todo/` (or `https://wanglab-ci.github.io/paper_database/**`). Without it, signing in from the to-do site returns you to the portal instead (you are still signed in; open the To-do link).
+3. Nothing to deploy separately: the site is in `site/todo/` and goes live with the portal. The portal's top bar links to it (**To-do ↗**).
+
+Members are assigned an unused palette colour the first time they (or an admin) open the site. Change colours under **Colours & access**.
+
 ## One-time setup (about 20 minutes)
 
 ### 1. Create the Supabase project
@@ -86,14 +119,17 @@ site/                 static web app (no build step)
   js/bibtex.js        BibTeX/RIS parsing, BibTeX export
   js/diff.js          word-level diff for project history
   js/views/*.js       home, papers, projects, graph, import, admin
+  js/auth.js          sign-in screens shared with the to-do site
+  todo/               the Lab To-do site (index.html, todo.js, todo.css, colors.js)
 supabase/schema.sql   tables, triggers, RLS (idempotent)
+supabase/todo_schema.sql  to-do tables and RLS (run after schema.sql)
 tests/                parser unit tests, SQL/RLS tests, browser smoke test
 ```
 
 - Run locally: put your Supabase URL and key in `site/js/config.js` (don't commit them), run `npm run serve`, and add `http://localhost:8000` to Supabase's Redirect URLs.
 - `npm test` runs the parser unit tests.
-- SQL/RLS tests: against any Postgres 15+, run `psql -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f tests/test_rls.sql`. CI runs this on every push.
-- Browser smoke test: `LIBS_DIR=… node tests/e2e/smoke.mjs` drives every page against an in-memory mock of Supabase. See the header of `tests/e2e/smoke.mjs`.
+- SQL/RLS tests: against any Postgres 15+, run `psql -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f supabase/todo_schema.sql -f tests/test_rls.sql -f tests/test_todo_rls.sql`. CI runs this on every push.
+- Browser smoke test: `LIBS_DIR=… node tests/e2e/smoke.mjs` drives every page against an in-memory mock of Supabase. See the header of `tests/e2e/smoke.mjs`. `node tests/e2e/todo-smoke.mjs` does the same for the to-do site (as admin, as member, and at phone width).
 
 Schema changes: edit `supabase/schema.sql` so it stays idempotent (re-runnable), then re-run it in the SQL Editor.
 
