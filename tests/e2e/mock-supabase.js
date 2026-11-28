@@ -12,6 +12,7 @@ const DB = window.__MOCK_DB__ = {
     { id: '00000000-0000-0000-0000-00000000000c', email: 'new@x.org', full_name: 'Newcomer', role: 'pending', created_at: now() },
   ],
   allowlist: [{ email: 'pi@lab.org', role: 'admin', created_at: now() }, { email: 'stu@lab.org', role: 'member', created_at: now() }],
+  access_log: [],
   papers: [], paper_notes: [], paper_links: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
 };
 const P1 = uuid(), P2 = uuid(), PR1 = uuid();
@@ -22,6 +23,18 @@ DB.papers.push(
 DB.projects.push({ id: PR1, title: 'Organoid TP53 screen', status: 'idea', summary: 'Seed summary', hypothesis: 'H0', rationale: '', aims: '', open_questions: '', next_steps: '', tags: ['tp53'], owner_id: ME, collaborators: [], version: 1, last_change_note: null, last_edited_by: ME, created_at: now(), updated_at: now() });
 DB.project_versions.push({ id: 1, project_id: PR1, version: 1, snapshot: { ...DB.projects[0] }, change_note: 'Created', edited_by: ME, created_at: now() });
 DB.project_papers.push({ project_id: PR1, paper_id: P1, relation: 'supports', note: 'key', added_by: ME, created_at: now() });
+
+// Earlier access-log entries: a member from Cambridge, and a stranger refused access.
+let logId = 1;
+const ago = (h) => new Date(Date.now() - h * 3600e3).toISOString();
+DB.access_log.push(
+  { id: logId++, user_id: '00000000-0000-0000-0000-00000000000b', email: 'stu@lab.org', role: 'member', site: 'todo', event: 'visit', ip: '131.111.8.46', country: 'GB', user_agent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15', geo: null, created_at: ago(2) },
+  { id: logId++, user_id: '00000000-0000-0000-0000-00000000000b', email: 'stu@lab.org', role: 'member', site: 'portal', event: 'sign_in', ip: '131.111.8.46', country: 'GB', user_agent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15', geo: null, created_at: ago(3) },
+  { id: logId++, user_id: '00000000-0000-0000-0000-00000000000c', email: 'new@x.org', role: 'pending', site: 'portal', event: 'sign_in', ip: '198.51.100.23', country: 'US', user_agent: 'curl/8.5.0', geo: null, created_at: ago(30) },
+  { id: logId++, user_id: '00000000-0000-0000-0000-00000000000b', email: 'stu@lab.org', role: 'member', site: 'portal', event: 'visit', ip: '10.0.0.4', country: null, user_agent: '', geo: null, created_at: ago(24 * 60) },
+);
+const AUTH_AUDIT = [{ created_at: ago(3), email: 'stu@lab.org', action: 'login', provider: 'email', ip: '131.111.8.46' }];
+const AUTH_SESSIONS = [{ email: 'stu@lab.org', created_at: ago(3), refreshed_at: ago(1), ip: '131.111.8.46', user_agent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Version/18.1 Safari/605.1.15' }];
 
 const CONTENT = ['title', 'status', 'summary', 'hypothesis', 'rationale', 'aims', 'open_questions', 'next_steps', 'tags', 'collaborators', 'owner_id'];
 const DEFAULTS = {
@@ -34,6 +47,10 @@ const DEFAULTS = {
   products: () => ({ id: uuid(), aliases: [], tags: [], notes: '', created_by: ME, created_at: now(), updated_at: now() }),
   product_projects: () => ({ created_at: now() }),
   product_events: () => ({ id: uuid(), payload: {}, created_by: ME, created_at: now() }),
+  access_log: () => {   // mimic access_log_stamp(): server fills identity, IP, browser
+    const me = DB.profiles.find((x) => x.id === ME);
+    return { id: logId++, user_id: ME, email: me.email, role: me.role, site: 'portal', ip: '203.0.113.5', country: 'GB', user_agent: navigator.userAgent, geo: null, created_at: now() };
+  },
   paper_links: () => ({ created_by: ME, created_at: now(), score: null, shared: null, note: null }),
 };
 const UNIQUE = { papers: [['id'], ['doi'], ['pmid'], ['arxiv_id']], paper_links: [['source_id', 'target_id', 'kind']], product_events: [['product_id', 'external_id']], product_projects: [['product_id', 'project_id']], paper_notes: [['paper_id', 'user_id']], project_papers: [['project_id', 'paper_id']], allowlist: [['email']] };
@@ -179,6 +196,11 @@ export function createClient() {
   const signedOut = /error_code=/.test(location.hash);
   return {
     from: (t) => new Q(t),
+    rpc: async (fn, args = {}) => {
+      if (fn === 'admin_auth_audit') return { data: AUTH_AUDIT.filter((a) => a.created_at >= (args.since || '')), error: null };
+      if (fn === 'admin_auth_sessions') return { data: AUTH_SESSIONS, error: null };
+      return { data: null, error: { message: `function ${fn} not found` } };
+    },
     functions: { invoke: async () => ({ data: null, error: new Error('Function not deployed') }) },
     auth: {
       onAuthStateChange(cb) { listener = cb; setTimeout(() => cb('INITIAL_SESSION', signedOut ? null : session), 0); return { data: { subscription: { unsubscribe() {} } } }; },

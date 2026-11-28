@@ -1,5 +1,5 @@
 // Entry point: authentication gate + hash router.
-import { sb, configured, state, loadProfiles } from './db.js';
+import { sb, configured, state, loadProfiles, logAccess } from './db.js';
 import { esc, fail, toast } from './util.js';
 import { homeView } from './views/home.js';
 import { papersView, paperView } from './views/papers.js';
@@ -9,6 +9,7 @@ import { importView } from './views/import.js';
 import { adminView, meView } from './views/admin.js';
 import { insightsView } from './views/insights.js';
 import { productsView, productView } from './views/products.js';
+import { accessView } from './views/access.js';
 
 const cfg = window.PORTAL_CONFIG || {};
 const labName = cfg.LAB_NAME && !cfg.LAB_NAME.startsWith('__') ? cfg.LAB_NAME : 'Lab Paper Portal';
@@ -18,6 +19,13 @@ document.title = labName;
 document.getElementById('lab-name').textContent = labName;
 
 const app = document.getElementById('app');
+
+// Access log: one entry per sign-in, per browser-tab visit, and per sign-out.
+// IP address, country and browser are recorded by the database, not sent from here.
+const ACCESS_NOTICE = 'For security, sign-ins and visits are logged (time, IP address, approximate location, browser) ' +
+  'and visible to lab admins. Entries are kept for 12 months.';
+const returnedFromAuth = /access_token=|[?&]code=/.test(window.__AUTH_RETURN || '');
+let loginShown = false;
 
 const routes = [
   [/^\/?$/, homeView, 'home'],
@@ -31,6 +39,7 @@ const routes = [
   [/^\/tech\/([\w-]+)$/, productView, 'tech'],
   [/^\/import$/, importView, 'import'],
   [/^\/admin$/, adminView, 'admin'],
+  [/^\/access$/, accessView, 'access'],
   [/^\/me$/, meView, ''],
 ];
 
@@ -94,6 +103,7 @@ function authReturnError() {
 }
 
 function loginScreen(msg = '') {
+  loginShown = true;
   document.getElementById('topbar').hidden = true;
   const redirect = location.origin + location.pathname;
   msg = msg || authReturnError();
@@ -102,6 +112,7 @@ function loginScreen(msg = '') {
     <div class="login card">
       <h1>📚 ${esc(labName)}</h1>
       <p class="muted">Papers, project ideas and how they connect. Members only.</p>
+      <p class="muted small access-notice">${ACCESS_NOTICE}</p>
       ${msg ? `<p class="notice error">${esc(msg)}</p>` : ''}
       ${providers.includes('github') ? '<button class="primary wide" data-p="github">Sign in with GitHub</button>' : ''}
       ${providers.includes('google') ? '<button class="primary wide" data-p="google">Sign in with Google</button>' : ''}
@@ -167,6 +178,17 @@ function pendingScreen() {
   app.querySelector('#out').onclick = () => sb.auth.signOut();
 }
 
+// Called once a session's profile is known (also for people not yet on the allowlist).
+function logEntry() {
+  let seen = null;
+  try { seen = sessionStorage.getItem('portal-access-logged'); } catch { /* storage blocked */ }
+  const event = loginShown || returnedFromAuth ? 'sign_in' : seen ? null : 'visit';
+  loginShown = false;
+  if (!event) return;
+  try { sessionStorage.setItem('portal-access-logged', '1'); } catch { /* storage blocked */ }
+  logAccess(event);
+}
+
 async function onSession(session) {
   if (!session) {
     state.user = state.profile = null;
@@ -178,11 +200,13 @@ async function onSession(session) {
   if (error) return fail(error, 'Profile');
   if (!data) return loginScreen('Your profile was not created. Has supabase/schema.sql been run?');
   state.profile = data;
+  logEntry();
   if (data.role === 'pending') return pendingScreen();
   await loadProfiles();
   document.getElementById('topbar').hidden = false;
   document.getElementById('user-name').innerHTML = `<a href="#/me">${esc(data.full_name || data.email)}</a>`;
   document.getElementById('nav-admin').hidden = data.role !== 'admin';
+  document.getElementById('nav-access').hidden = data.role !== 'admin';
   // Clean OAuth/magic-link tokens out of the URL
   if (/access_token|code=/.test(location.href)) history.replaceState(null, '', location.pathname + '#/');
   route();
@@ -194,7 +218,12 @@ if (!configured) {
     (Settings → Secrets and variables → Actions → Variables) and re-run the deploy workflow,
     or edit <code>site/js/config.js</code>. See README.</p></div>`;
 } else {
-  document.getElementById('btn-signout').onclick = async () => { await sb.auth.signOut(); toast('Signed out'); };
+  document.getElementById('btn-signout').onclick = async () => {
+    await logAccess('sign_out');
+    try { sessionStorage.removeItem('portal-access-logged'); } catch { /* storage blocked */ }
+    await sb.auth.signOut();
+    toast('Signed out');
+  };
   sb.auth.onAuthStateChange((_evt, session) => { setTimeout(() => onSession(session), 0); });
   window.addEventListener('hashchange', route);
 }

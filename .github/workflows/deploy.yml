@@ -38,7 +38,7 @@ jobs:
           PGPASSWORD: postgres
         run: |
           psql -h localhost -U postgres -v ON_ERROR_STOP=1 -q \
-            -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f supabase/schema.sql -f tests/test_rls.sql
+            -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f supabase/schema.sql -f tests/test_rls.sql -f tests/test_access_log.sql
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

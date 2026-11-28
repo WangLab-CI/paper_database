@@ -440,6 +440,130 @@ grant usage, select on all sequences in schema public to authenticated;
 revoke insert, update, delete on public.project_versions from authenticated;
 
 -- ---------------------------------------------------------------------
+-- Access log (admin-only): sign-ins, visits and sign-outs on the portal and
+-- the to-do site. IP address, country and browser are taken by the database
+-- from the request headers, so a client cannot fake them. Kept 12 months.
+-- ---------------------------------------------------------------------
+create table if not exists public.access_log (
+  id          bigint generated always as identity primary key,
+  user_id     uuid references public.profiles(id) on delete set null default auth.uid(),
+  email       text,                  -- kept if the account is later deleted
+  role        text,                  -- role at the time: admin / member / pending (= no access)
+  site        text not null default 'portal' check (site in ('portal','todo')),
+  event       text not null check (event in ('sign_in','visit','sign_out')),
+  ip          text,
+  country     text,                  -- from the cf-ipcountry header, if the platform sends it
+  user_agent  text,
+  geo         jsonb,                 -- approximate location, looked up on request by an admin
+  created_at  timestamptz not null default now()
+);
+create index if not exists access_log_created_idx on public.access_log (created_at desc);
+create index if not exists access_log_user_idx on public.access_log (user_id, created_at desc);
+
+-- First address in a comma-separated header such as x-forwarded-for.
+create or replace function public.request_ip() returns text
+language sql stable as $$
+  select nullif(btrim(split_part(coalesce(
+           h->>'cf-connecting-ip', h->>'x-real-ip', h->>'x-forwarded-for', ''), ',', 1)), '')
+  from (select nullif(current_setting('request.headers', true), '')::json as h) x;
+$$;
+
+create or replace function public.access_log_stamp() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare h json := nullif(current_setting('request.headers', true), '')::json;
+begin
+  new.user_id    := auth.uid();
+  new.created_at := now();
+  new.geo        := null;
+  select p.email, p.role into new.email, new.role from public.profiles p where p.id = auth.uid();
+  new.ip         := public.request_ip();
+  new.country    := nullif(upper(left(h->>'cf-ipcountry', 2)), 'XX');
+  new.user_agent := left(h->>'user-agent', 400);
+  return new;
+end $$;
+
+drop trigger if exists access_log_stamp on public.access_log;
+create trigger access_log_stamp before insert on public.access_log
+  for each row execute function public.access_log_stamp();
+
+-- Retention: entries older than 12 months are removed whenever a new one is written.
+create or replace function public.access_log_prune() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from public.access_log where created_at < now() - interval '12 months';
+  return null;
+end $$;
+
+drop trigger if exists access_log_prune on public.access_log;
+create trigger access_log_prune after insert on public.access_log
+  for each statement execute function public.access_log_prune();
+
+alter table public.access_log enable row level security;
+do $$
+declare p record;
+begin
+  for p in select policyname from pg_policies where schemaname = 'public' and tablename = 'access_log' loop
+    execute format('drop policy %I on public.access_log', p.policyname);
+  end loop;
+end $$;
+-- Anyone signed in (including people not yet on the allowlist) writes their own entries.
+create policy access_log_insert on public.access_log for insert to authenticated
+  with check (auth.uid() is not null);
+create policy access_log_admin_read on public.access_log for select to authenticated
+  using (public.is_admin());
+create policy access_log_admin_geo on public.access_log for update to authenticated
+  using (public.is_admin()) with check (public.is_admin());
+-- Entries cannot be edited (except the looked-up location) or deleted through the API.
+revoke all on public.access_log from anon, authenticated;
+grant select, insert on public.access_log to authenticated;
+grant update (geo) on public.access_log to authenticated;
+
+-- Supabase's own sign-in records (auth schema), for admins. Empty if unavailable.
+create or replace function public.admin_auth_audit(since timestamptz default now() - interval '30 days')
+returns table (created_at timestamptz, email text, action text, provider text, ip text)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  if to_regclass('auth.audit_log_entries') is null then return; end if;
+  return query execute $q$
+    select a.created_at,
+           coalesce(a.payload->>'actor_username', u.email)::text,
+           (a.payload->>'action')::text,
+           coalesce(a.payload->'traits'->>'provider', a.payload->>'actor_via_sso')::text,
+           nullif(a.ip_address, '')::text
+    from auth.audit_log_entries a
+    left join auth.users u on u.id::text = a.payload->>'actor_id'
+    where a.created_at >= $1
+    order by a.created_at desc limit 3000 $q$ using since;
+end $$;
+
+create or replace function public.admin_auth_sessions()
+returns table (email text, created_at timestamptz, refreshed_at timestamptz, ip text, user_agent text)
+language plpgsql stable security definer set search_path = public as $$
+declare has_ip boolean;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  if to_regclass('auth.sessions') is null then return; end if;
+  select count(*) = 2 into has_ip from information_schema.columns
+    where table_schema = 'auth' and table_name = 'sessions' and column_name in ('ip','user_agent');
+  return query execute format($q$
+    select u.email::text, s.created_at, %s, %s, %s
+    from auth.sessions s join auth.users u on u.id = s.user_id
+    order by coalesce(%s, s.created_at) desc limit 500 $q$,
+    case when exists (select 1 from information_schema.columns where table_schema='auth' and table_name='sessions' and column_name='refreshed_at')
+         then 's.refreshed_at::timestamptz' else 'null::timestamptz' end,
+    case when has_ip then 'host(s.ip)::text' else 'null::text' end,
+    case when has_ip then 's.user_agent::text' else 'null::text' end,
+    case when exists (select 1 from information_schema.columns where table_schema='auth' and table_name='sessions' and column_name='refreshed_at')
+         then 's.refreshed_at::timestamptz' else 'null::timestamptz' end);
+end $$;
+
+revoke all on function public.admin_auth_audit(timestamptz) from public, anon;
+revoke all on function public.admin_auth_sessions() from public, anon;
+grant execute on function public.admin_auth_audit(timestamptz) to authenticated;
+grant execute on function public.admin_auth_sessions() to authenticated;
+
+-- ---------------------------------------------------------------------
 -- First admin — EDIT this email, then run. Others can be added in the
 -- portal's Admin page afterwards.
 -- ---------------------------------------------------------------------

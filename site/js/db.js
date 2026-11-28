@@ -69,3 +69,12 @@ export async function allTags() {
   const rows = check(await sb.from('tag_counts').select('*').order('tag'));
   return rows;
 }
+
+// Record a sign-in / visit / sign-out. The database fills in who, when, IP,
+// country and browser from the request itself. Never blocks the page.
+export async function logAccess(event, site = 'portal') {
+  try {
+    const { error } = await sb.from('access_log').insert({ event, site });
+    if (error) console.warn('Access log not written:', error.message);
+  } catch (e) { console.warn('Access log not written:', e); }
+}
