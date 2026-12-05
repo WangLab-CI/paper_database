@@ -331,6 +331,123 @@ drop trigger if exists notes_touch on public.paper_notes;
 create trigger notes_touch before update on public.paper_notes
   for each row execute function public.touch_updated_at();
 
+-- ---------------------------------------------------------------------
+-- Conferences: meetings the lab follows, members' plans, automatic discovery
+-- ---------------------------------------------------------------------
+create table if not exists public.conferences (
+  id              uuid primary key default gen_random_uuid(),
+  name            text not null,
+  series          text,                 -- recurring series without the year, e.g. "RNA Society Annual Meeting"
+  organiser       text,
+  start_date      date,
+  end_date        date,
+  date_text       text,                 -- free text when exact dates are unknown, e.g. "late Jan 2028"
+  date_status     text not null default 'confirmed' check (date_status in ('confirmed','expected')),
+  city            text,
+  country         text,
+  venue           text,
+  region          text check (region is null or region in ('UK','Europe','North America','Asia','Oceania','Other','Online')),
+  format          text check (format is null or format in ('in-person','hybrid','online')),
+  topics          text[] not null default '{}',
+  focus           text,
+  url             text,                 -- meeting page (watched for changes by the daily job)
+  recurrence      text check (recurrence is null or recurrence in ('annual','biennial','triennial','irregular','one-off','unknown')),
+  recurrence_note text,
+  abstract_deadline           date,
+  abstract_note               text,
+  poster_deadline             date,
+  early_registration_deadline date,
+  registration_deadline       date,
+  scholarship_deadline        date,
+  registration_note           text,
+  notes           text not null default '',
+  sources         text[] not null default '{}',
+  origin          text not null default 'manual' check (origin in ('manual','seed','discovered','projected')),
+  review          text not null default 'accepted' check (review in ('accepted','suggested','dismissed')),
+  relevance       real,                 -- keyword score of an automatically found meeting
+  discovered_from text,
+  external_id     text unique,          -- de-duplication key: seed:…, found:<url>, projected:<series>:<year>
+  created_by      uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now(),
+  last_checked_at timestamptz,          -- meeting page check (daily job)
+  page_hash       text,
+  page_text       text,
+  check_error     text,
+  check (end_date is null or start_date is null or end_date >= start_date)
+);
+create index if not exists conferences_start_idx on public.conferences (start_date);
+
+-- each member's plan for a meeting
+create table if not exists public.conference_plans (
+  conference_id uuid not null references public.conferences(id) on delete cascade,
+  user_id       uuid not null references public.profiles(id) on delete cascade default auth.uid(),
+  status        text not null check (status in ('interested','submitting','attending','not_going')),
+  note          text not null default '',
+  updated_at    timestamptz not null default now(),
+  primary key (conference_id, user_id)
+);
+
+-- changes found by the daily job (page changes, deadlines, announcements) and lab notes
+create table if not exists public.conference_updates (
+  id            uuid primary key default gen_random_uuid(),
+  conference_id uuid not null references public.conferences(id) on delete cascade,
+  kind          text not null check (kind in ('page_change','deadline','announcement','note')),
+  title         text not null,
+  url           text,
+  payload       jsonb not null default '{}',
+  external_id   text not null,
+  resolved      boolean not null default false,   -- applied or dismissed by a member
+  created_by    uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at    timestamptz not null default now(),
+  unique (conference_id, external_id)
+);
+create index if not exists conference_updates_recent_idx on public.conference_updates (created_at desc);
+
+-- organiser pages the daily job reads to find new meetings
+create table if not exists public.conference_sources (
+  id              uuid primary key default gen_random_uuid(),
+  name            text not null,
+  url             text not null unique,
+  kind            text not null default 'listing' check (kind in ('listing','ical')),
+  region          text,                 -- default region for meetings found here (e.g. EMBL → Europe)
+  enabled         boolean not null default true,
+  created_by      uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at      timestamptz not null default now(),
+  last_checked_at timestamptz,
+  last_found      int,                  -- relevant meetings seen on the last check
+  last_added      int,                  -- of which new suggestions
+  check_error     text
+);
+
+-- small shared settings, e.g. the keywords that make a meeting relevant
+create table if not exists public.portal_settings (
+  key        text primary key,
+  value      jsonb not null,
+  updated_by uuid references public.profiles(id) on delete set null default auth.uid(),
+  updated_at timestamptz not null default now()
+);
+
+insert into public.conference_sources (name, url, region) values
+  ('EMBL events', 'https://www.embl.org/events/', 'Europe'),
+  ('EMBO Workshops', 'https://meetings.embo.org/', 'Europe'),
+  ('Keystone Symposia', 'https://www.keystonesymposia.org/conferences', null),
+  ('Cold Spring Harbor meetings', 'https://meetings.cshl.edu/meetings.aspx', 'North America'),
+  ('Gordon Research Conferences', 'https://www.grc.org/conferences.aspx', null),
+  ('Wellcome Connecting Science', 'https://coursesandconferences.wellcomeconnectingscience.org/our-events/', 'UK'),
+  ('Biochemical Society events', 'https://www.biochemistry.org/events/', 'UK'),
+  ('Royal Microscopical Society events', 'https://www.rms.org.uk/discover-engage/event-calendar.html', 'UK'),
+  ('RNA Society: other RNA meetings', 'https://www.rnasociety.org/other-rna-related-meetings', null),
+  ('EACR conferences', 'https://www.eacr.org/conferences', 'Europe')
+on conflict (url) do nothing;
+
+drop trigger if exists conferences_touch on public.conferences;
+create trigger conferences_touch before update on public.conferences
+  for each row execute function public.touch_updated_at();
+drop trigger if exists conference_plans_touch on public.conference_plans;
+create trigger conference_plans_touch before update on public.conference_plans
+  for each row execute function public.touch_updated_at();
+
 -- Tag usage counts (papers + projects)
 create or replace view public.tag_counts with (security_invoker = true) as
   select tag, sum(n_papers)::int as n_papers, sum(n_projects)::int as n_projects
@@ -356,6 +473,11 @@ alter table public.paper_links      enable row level security;
 alter table public.products         enable row level security;
 alter table public.product_projects enable row level security;
 alter table public.product_events   enable row level security;
+alter table public.conferences        enable row level security;
+alter table public.conference_plans   enable row level security;
+alter table public.conference_updates enable row level security;
+alter table public.conference_sources enable row level security;
+alter table public.portal_settings    enable row level security;
 
 -- Nothing is readable by anonymous visitors.
 revoke all on all tables in schema public from anon;
@@ -368,7 +490,8 @@ begin
            where schemaname = 'public'
              and tablename in ('allowlist','profiles','papers','paper_notes','projects',
                                'project_versions','project_papers','project_updates','paper_links',
-                               'products','product_projects','product_events') loop
+                               'products','product_projects','product_events',
+                               'conferences','conference_plans','conference_updates','conference_sources','portal_settings') loop
     execute format('drop policy %I on public.%I', p.policyname, p.tablename);
   end loop;
 end $$;
@@ -434,6 +557,30 @@ create policy updates_modify on public.project_updates for update to authenticat
   using (public.is_member() and author_id = auth.uid()) with check (author_id = auth.uid());
 create policy updates_delete on public.project_updates for delete to authenticated
   using (public.is_admin() or (public.is_member() and author_id = auth.uid()));
+
+-- conferences: whole lab reads and edits; delete by admin, creator, or automatic entries
+create policy conf_read   on public.conferences for select to authenticated using (public.is_member());
+create policy conf_insert on public.conferences for insert to authenticated with check (public.is_member());
+create policy conf_update on public.conferences for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy conf_delete on public.conferences for delete to authenticated
+  using (public.is_admin() or (public.is_member() and (created_by = auth.uid() or origin in ('discovered','projected'))));
+-- plans: everyone sees who is going; each member sets only their own
+create policy confplan_read  on public.conference_plans for select to authenticated using (public.is_member());
+create policy confplan_write on public.conference_plans for all to authenticated
+  using (public.is_member() and user_id = auth.uid()) with check (public.is_member() and user_id = auth.uid());
+create policy confupd_read   on public.conference_updates for select to authenticated using (public.is_member());
+create policy confupd_insert on public.conference_updates for insert to authenticated with check (public.is_member());
+create policy confupd_update on public.conference_updates for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy confupd_delete on public.conference_updates for delete to authenticated
+  using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
+create policy confsrc_read   on public.conference_sources for select to authenticated using (public.is_member());
+create policy confsrc_insert on public.conference_sources for insert to authenticated with check (public.is_member());
+create policy confsrc_update on public.conference_sources for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy confsrc_delete on public.conference_sources for delete to authenticated
+  using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
+create policy settings_read  on public.portal_settings for select to authenticated using (public.is_member());
+create policy settings_write on public.portal_settings for insert to authenticated with check (public.is_member());
+create policy settings_edit  on public.portal_settings for update to authenticated using (public.is_member()) with check (public.is_member());
 
 grant select, insert, update, delete on all tables in schema public to authenticated;
 grant usage, select on all sequences in schema public to authenticated;

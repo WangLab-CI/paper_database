@@ -1,6 +1,7 @@
 import { sb, state, check, personName } from '../db.js';
 import { esc, md, fmtDate, authorsShort, tagChips } from '../util.js';
 import { latestTechEvents } from './products.js';
+import { upcomingConferenceDeadlines, deadlineHtml } from './conferences.js';
 
 export async function homeView(root) {
   const uid = state.user.id;
@@ -59,6 +60,8 @@ export async function homeView(root) {
           : '<p class="muted">Mark papers as “to read” on their page to build your list.</p>'}
         <h2>Technology updates</h2>
         <div id="tech-updates"><p class="muted small">Loading…</p></div>
+        <h2>Conference deadlines</h2>
+        <div id="conf-deadlines"><p class="muted small">Loading…</p></div>
       </section>
     </div>`;
   latestTechEvents(6).then((evs) => {
@@ -68,6 +71,14 @@ export async function homeView(root) {
       ${e.url ? `<a target="_blank" rel="noopener" href="${esc(e.url)}">${esc(e.title)}</a>` : esc(e.title)}
       <div class="meta">${fmtDate(e.event_date || e.created_at)}</div></li>`).join('')}</ul><p class="small"><a href="#/tech">All technology updates →</a></p>`
       : '<p class="muted small">Track platforms and kits under <a href="#/tech">Tech</a>.</p>';
+  }).catch(() => {});
+
+  upcomingConferenceDeadlines(6).then((ds) => {
+    const box = root.querySelector('#conf-deadlines');
+    if (!box) return;
+    box.innerHTML = ds.length ? `<ul class="list">${ds.map((d) => `<li class="row between wrap"><span><a href="#/conference/${d.conference.id}">${esc(d.conference.name)}</a>
+      <span class="muted small">· ${esc(d.label)}</span></span>${deadlineHtml(d.date)}</li>`).join('')}</ul><p class="small"><a href="#/conferences">All conferences →</a></p>`
+      : '<p class="muted small">No upcoming deadlines. See <a href="#/conferences">Conferences</a>.</p>';
   }).catch(() => {});
 
   root.querySelector('#quick').onsubmit = (e) => {

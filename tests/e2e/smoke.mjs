@@ -347,6 +347,81 @@ try {
   await page.waitForSelector('.tech-card:has-text("Visium HD")');
   ok('technology shown on project, home and list pages');
 
+  // ---- Conferences
+  await go('#/conferences');
+  await page.waitForSelector('.conf-table td:has-text("RNA UK 2028")');          // projected from the 2026 edition
+  if (await page.locator('.conf-table td:has-text("RNA UK 2026")').count()) throw new Error('past meeting should be hidden');
+  await page.click('#seed');
+  await page.waitForSelector('.conf-table td:has-text("Keystone Symposia D1")');
+  await page.waitForSelector('h2:has-text("2027 — first half")');
+  await page.waitForSelector('.deadlines li .dl');
+  const nSeed = await page.evaluate(() => window.__MOCK_DB__.conferences.filter((c) => c.origin === 'seed').length);
+  if (nSeed < 50) throw new Error('curated list not imported: ' + nSeed);
+  if (await page.locator('#seed').count()) throw new Error('import banner should disappear once imported');
+  // the curated RNA UK 2028 replaced the projected placeholder
+  await go('#/conferences');
+  const rnauk = await page.evaluate(() => window.__MOCK_DB__.conferences.filter((c) => /RNA UK 2028/.test(c.name)).map((c) => c.origin));
+  if (rnauk.join() !== 'seed') throw new Error('RNA UK 2028 rows: ' + rnauk);
+  // starts sorted by date
+  const starts = await page.evaluate(() => [...document.querySelectorAll('.conf-table tbody tr')].map((tr) => window.__MOCK_DB__.conferences.find((c) => c.id === tr.dataset.id).start_date).filter(Boolean));
+  if (starts.join() !== [...starts].sort().join()) throw new Error('not sorted by date');
+  ok('conferences: curated list imported, sorted by date, grouped by half-year, past edition rolled forward');
+
+  await page.click('a.tag:has-text("Imaging & optics")');
+  await page.waitForFunction(() => location.hash.includes('topic=imaging') && !document.querySelector('#app > .loading'));
+  await page.waitForSelector('.conf-table td:has-text("Focus on Microscopy 2027")');
+  if (await page.locator('.conf-table td:has-text("Keystone Symposia D1")').count()) throw new Error('topic filter');
+  await page.click('a.button:has-text("UK & Europe")');
+  await page.waitForFunction(() => location.hash.includes('region=europe') && !document.querySelector('#app > .loading'));
+  await page.waitForSelector('.conf-table td:has-text("ELMI 2027")');
+  if (await page.locator('.conf-table td:has-text("Focus on Microscopy 2027")').count()) throw new Error('region filter');
+  ok('conferences: topic and region filters');
+
+  await go('#/conferences?suggested=1');
+  await page.click('#suggested li:has-text("Spatial Omics in Cancer") .s-accept');
+  await page.fill('.modal [name=city]', 'Heidelberg');
+  await page.click('.modal button.primary');
+  await page.waitForSelector('.conf-table td:has-text("Spatial Omics in Cancer Workshop")');
+  if (await page.locator('#suggested').count()) throw new Error('suggestion should be gone');
+  ok('conferences: suggested meeting accepted');
+
+  const d1 = await page.evaluate(() => window.__MOCK_DB__.conferences.find((c) => /Keystone Symposia D1/.test(c.name)).id);
+  await page.evaluate((id) => window.__MOCK_DB__.conference_updates.push({ id: 'u1', conference_id: id, kind: 'deadline', title: 'Possible poster deadline', url: null,
+    payload: { field: 'poster_deadline', date: '2027-03-20', line: 'Poster abstract deadline: 20 March 2027' }, external_id: 'deadline:poster_deadline:2027-03-20',
+    resolved: false, created_by: null, created_at: new Date().toISOString() }), d1);
+  await go('#/conferences');
+  await page.click('#updates li:has-text("20 Mar 2027") .u-apply');
+  await page.waitForFunction((id) => window.__MOCK_DB__.conferences.find((c) => c.id === id).poster_deadline === '2027-03-20', d1);
+  await page.click(`tr[data-id="${d1}"] .plan-btn`);
+  await page.check('.modal input[value=submitting]');
+  await page.fill('.modal [name=note]', 'spatial FISH abstract');
+  await page.click('.modal button.primary');
+  await page.waitForSelector(`tr[data-id="${d1}"] .plan.p-submitting`);
+  ok('conferences: deadline found on the page applied; my plan set');
+
+  await page.click(`tr[data-id="${d1}"] a:has-text("Keystone Symposia D1")`);
+  await page.waitForSelector('h1:has-text("Keystone Symposia D1")');
+  await page.waitForSelector('.kv td .dl');
+  await page.waitForSelector('li:has-text("spatial FISH abstract")');
+  const [ics] = await Promise.all([page.waitForEvent('download'), page.click('#ics')]);
+  const icsText = fs.readFileSync(await ics.path(), 'utf8');
+  if (!icsText.includes('BEGIN:VEVENT') || !icsText.includes('DTSTART;VALUE=DATE:20270404')) throw new Error('ics: ' + icsText.slice(0, 300));
+  await go('#/conferences');
+  await page.click('#discovery summary');
+  await page.waitForSelector('#sources td:has-text("EMBL events")');
+  await page.fill('#src-add [name=name]', 'Crick events');
+  await page.fill('#src-add [name=url]', 'https://www.crick.ac.uk/whats-on');
+  await page.click('#src-add button');
+  await page.waitForSelector('#sources td:has-text("Crick events")');
+  await page.fill('#kw [name=kw]', 'rna: rna, splicing\nimaging: microscopy');
+  await page.click('#kw button.primary');
+  await page.waitForFunction(() => window.__MOCK_DB__.portal_settings[0]?.value?.rna?.includes('splicing'));
+  ok('conferences: detail page, calendar export, discovery sources and keywords');
+  await shot('conferences');
+  await go('#/');
+  await page.waitForSelector('#conf-deadlines li .dl');
+  ok('conference deadlines on the home page');
+
   // ---- Papers of direct relevance + add by web link
   await go('#/projects');
   await page.click('.pcard a.title >> text=Organoid TP53 screen');

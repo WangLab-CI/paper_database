@@ -320,3 +320,39 @@ button.star.on { color: #c98500; }
 tr.row-warn td { background: color-mix(in srgb, var(--danger) 7%, transparent); }
 .filters-inline select, .filters-inline input { width: auto !important; }
 .access-notice { margin-top: 14px; font-size: .78em; }
+
+/* ---------- conferences ---------- */
+.table-wrap { overflow-x: auto; }
+.conf-table { width: 100%; border-collapse: collapse; font-size: .9em; }
+.conf-table th { text-align: left; font-size: .78em; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); font-weight: 600;
+  border-bottom: 1px solid var(--line); padding: 6px 8px; white-space: nowrap; }
+.conf-table td { border-bottom: 1px solid var(--line); padding: 8px; vertical-align: top; }
+.conf-table tr:last-child td { border-bottom: 0; }
+.conf-table tr.projected td { background: repeating-linear-gradient(135deg, transparent 0 8px, var(--hover) 8px 9px); }
+.conf-table tr.is-past td { opacity: .55; }
+.conf-table td:nth-child(2) { min-width: 220px; }
+.conf-table td:nth-child(4) { min-width: 200px; }
+.nowrap { white-space: nowrap; }
+.dl { font-size: .88em; white-space: nowrap; }
+.dl .dl-n { font-size: .82em; color: var(--muted); }
+.dl.soon .dl-n { color: #b7791f; font-weight: 600; }
+.dl.urgent b, .dl.urgent .dl-n { color: var(--danger); font-weight: 700; }
+.dl.past { color: var(--muted); text-decoration: line-through; }
+.pill.reg { background: var(--hover); color: var(--fg); border: 1px solid var(--line); }
+.pill.reg-uk { border-color: #2a78d6; color: #2a78d6; }
+.pill.reg-europe { border-color: #1baf7a; color: #168a61; }
+.plan { display: inline-block; font-size: .75em; padding: 1px 6px; border-radius: 99px; background: var(--hover); white-space: nowrap; }
+.plan.p-attending { background: var(--ins); }
+.plan.p-submitting { background: #fff3bf; }
+@media (prefers-color-scheme: dark) { .plan.p-submitting { background: #4a3f12; } }
+.plans { min-width: 80px; }
+.conf-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 12px; }
+.conf-facts > div > span.muted { display: block; font-size: .75em; text-transform: uppercase; letter-spacing: .03em; }
+.kv { border-collapse: collapse; } .kv th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 12px 4px 0; } .kv td { padding: 4px 0; }
+label.radio { display: inline-flex; gap: 4px; align-items: center; font-weight: 400; margin-right: 10px; }
+.conf-form fieldset { border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; }
+.kind.k-deadline, .kind.k-announcement { color: var(--ok); border-color: var(--ok); }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; width: 100%; }
+.conf-filters .tag { font-size: .85em; padding: 3px 10px; }
+.conf-filters form input { width: 220px; }
+.view-conferences .grid-2 + .card { margin-top: 16px; }

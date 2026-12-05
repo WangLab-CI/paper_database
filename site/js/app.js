@@ -10,6 +10,7 @@ import { adminView, meView } from './views/admin.js';
 import { insightsView } from './views/insights.js';
 import { productsView, productView } from './views/products.js';
 import { accessView } from './views/access.js';
+import { conferencesView, conferenceView } from './views/conferences.js';
 
 const cfg = window.PORTAL_CONFIG || {};
 const labName = cfg.LAB_NAME && !cfg.LAB_NAME.startsWith('__') ? cfg.LAB_NAME : 'Lab Paper Portal';
@@ -37,6 +38,8 @@ const routes = [
   [/^\/insights$/, insightsView, 'insights'],
   [/^\/tech$/, productsView, 'tech'],
   [/^\/tech\/([\w-]+)$/, productView, 'tech'],
+  [/^\/conferences$/, conferencesView, 'conferences'],
+  [/^\/conference\/([\w-]+)$/, conferenceView, 'conferences'],
   [/^\/import$/, importView, 'import'],
   [/^\/admin$/, adminView, 'admin'],
   [/^\/access$/, accessView, 'access'],

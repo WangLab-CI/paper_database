@@ -20,6 +20,7 @@ A members-only web portal where the lab keeps its **paper library**, develops **
 | **Papers of direct relevance** | A curated shortlist at the top of each project's Overview, each with relation and a "why it matters" note. Add by pasting a link, DOI or PMID, pick from the library, or ☆ a paper on the Papers tab. |
 | **Add by web link** | Paste any article URL (Import page or a project's direct-relevance box). The DOI/PMID is read from the link itself, from publisher patterns (Nature IDs, Elsevier PII via Crossref), from the page's citation tags via the optional `resolve-url` function, or finally from a Crossref title search where you pick the match. |
 | **Graph** | An interactive network of papers, projects, concepts (tags) and people. Filter by node type, hide rarely used concepts, double-click a node to show only its neighbourhood (1–4 hops), and click through to a paper or project. |
+| **Conferences** | Upcoming meetings on RNA biology, epigenomics, spatial omics and imaging (plus genomics, cancer and computational meetings), grouped by half-year and ranked by date, with location, focus, talk-abstract, poster, scholarship and registration deadlines (colour-coded by days left), and recurrence (annual / biennial …, with the next expected edition). Filters by topic and region (UK, UK & Europe, outside Europe). Each member can mark a meeting as interested / submitting / attending, visible to the lab. **Next deadlines** list, also on Home. Calendar (.ics) and CSV export. A curated starting list ships in `site/data/conferences.json` (one-click import). **Automatic:** after each edition a recurring meeting's next edition is added as *projected*; the daily job finds new meetings on organiser pages (*Suggested*: accept or dismiss) and reads each meeting's page for new text, deadlines and announcements, which a member applies with one click. |
 | **Admin** | Manage the allowlist, approve people who are waiting, and set roles (member/admin). |
 | **Access log** (admins only) | Every sign-in, visit (first page load per browser tab) and sign-out on the portal and the [to-do site](https://wanglab-ci.github.io/todo/): time, person, role at the time, IP address, country (if the platform supplies it) and browser/OS. People who signed in but are not on the allowlist are flagged **no access**. Per-person summary, filters, CSV export. **Approximate location:** an admin can click a button to look up city, region and network operator for the IP addresses (sent to ipapi.co, fallback ipwho.is); private addresses are never sent. Also shows Supabase's own sign-in records and current sessions. Members are told about the logging on the sign-in page. |
 
@@ -110,14 +111,16 @@ site/                 static web app (no build step)
   js/metadata.js      DOI / PMID / arXiv lookup
   js/bibtex.js        BibTeX/RIS parsing, BibTeX export
   js/diff.js          word-level diff for project history
-  js/views/*.js       home, papers, projects, graph, import, admin
+  js/views/*.js       home, papers, projects, graph, import, admin, conferences
+  js/conferences-lib.js  dates, relevance, discovery, recurrence (browser + daily job)
+  data/conferences.json  curated list of meetings
 supabase/schema.sql   tables, triggers, RLS (idempotent)
 tests/                parser unit tests, SQL/RLS tests, browser smoke test
 ```
 
 - Run locally: put your Supabase URL and key in `site/js/config.js` (don't commit them), run `npm run serve`, and add `http://localhost:8000` to Supabase's Redirect URLs.
 - `npm test` runs the parser unit tests.
-- SQL/RLS tests: against any Postgres 15+, run `psql -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f tests/test_rls.sql -f tests/test_access_log.sql`. CI runs this on every push.
+- SQL/RLS tests: against any Postgres 15+, run `psql -f tests/mock_supabase_auth.sql -f supabase/schema.sql -f tests/test_rls.sql -f tests/test_access_log.sql -f tests/test_conferences.sql`. CI runs this on every push.
 - Browser smoke test: `LIBS_DIR=… node tests/e2e/smoke.mjs` drives every page against an in-memory mock of Supabase. See the header of `tests/e2e/smoke.mjs`.
 
 On deploy, `scripts/version-assets.mjs` adds `?v=<commit>` to every local script, stylesheet and module import, so browsers fetch the new files after an update instead of mixing a new page with old cached scripts.
@@ -138,6 +141,18 @@ It writes to Supabase with the project's **secret** key. That key bypasses Row L
 3. Actions tab → **Track technologies** → **Run workflow** to test it. The log lists each product and what was found.
 
 Without the secret, the job skips itself with a warning. Literature tracking still works from the portal's **Check now** button. Some vendor sites block automated requests; the product page then shows the error, and literature tracking is unaffected.
+
+## Conferences (daily job)
+
+The **Conferences** page lists meetings by date. Three things keep it up to date:
+
+1. **Recurring meetings roll forward.** When an annual, biennial or triennial meeting is over, its next edition is added automatically, marked *projected*: same week of the year, deadlines moved by the same amount, dates shown with ~. Projected entries are estimates. Once real dates are known (applied announcement, edit, or curated list), the entry becomes a normal one, and a projection that a real entry has replaced is removed. This runs whenever someone opens the page, and in the daily job.
+2. **New meetings are found on organiser pages.** The workflow `.github/workflows/track-conferences.yml` runs daily at 05:43 UTC. It reads each page listed under **Conferences → Automatic discovery**: by default EMBL, EMBO, Keystone, CSHL, GRC, Wellcome Connecting Science, the Biochemical Society, the RMS, the RNA Society's list of RNA meetings and EACR. A meeting is kept if its title matches the keywords and it starts within ~2.5 years. Schema.org event data is used where the page has it; otherwise the link text and the dates next to it. New meetings appear under **Suggested**, to be accepted (with a chance to complete the details) or dismissed; dismissed meetings are not suggested again. Members can add sources (a web page or an iCalendar `.ics` feed) and edit the keywords.
+3. **Meeting pages are watched.** For each upcoming meeting with a link, the job records new text on the page and lines that look like deadlines ("Poster abstract deadline: 15 March 2027"). They are listed under **Changes found on meeting pages**, and nothing changes until a member clicks **Apply**. A meeting found on an organiser page that matches a projected edition is posted to it as an announcement, with the real dates.
+
+The job uses the same `SUPABASE_SERVICE_KEY` secret as technology tracking (see above). Without it, the job skips itself, and roll-forward still works from the browser. Organiser sites change their layout and some block automated requests; a source that fails shows its error on the page, and its meetings can still be added by hand.
+
+**Curated list:** `site/data/conferences.json` is a researched starting list: 127 meetings from Dec 2026 to mid-2028, with the sources used for each. The page offers **Import** when the file has meetings that are not in the database, or details for empty fields. Edits made in the portal are never overwritten. To update the list, edit the file (same fields as the table) and push.
 
 ## Optional: page reader for article links (`resolve-url`)
 

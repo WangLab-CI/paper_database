@@ -14,7 +14,19 @@ const DB = window.__MOCK_DB__ = {
   allowlist: [{ email: 'pi@lab.org', role: 'admin', created_at: now() }, { email: 'stu@lab.org', role: 'member', created_at: now() }],
   access_log: [],
   papers: [], paper_notes: [], paper_links: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
+  conferences: [], conference_plans: [], conference_updates: [], portal_settings: [],
+  conference_sources: [{ id: 'src1', name: 'EMBL events', url: 'https://www.embl.org/events/', kind: 'listing', region: 'Europe', enabled: true, created_by: null,
+    last_checked_at: now(), last_found: 3, last_added: 1, check_error: null, created_at: now() }],
 };
+// A meeting that has already happened (rolls forward), and one found automatically by the daily job.
+DB.conferences.push(
+  { id: uuid(), name: 'RNA UK 2026', series: 'RNA UK', organiser: 'RNA UK', start_date: '2026-01-29', end_date: '2026-02-01', date_status: 'confirmed', city: 'Windermere', country: 'UK',
+    region: 'UK', format: 'in-person', topics: ['rna'], focus: 'UK RNA community', url: 'https://www.rnauk.org/', recurrence: 'biennial', abstract_deadline: '2025-12-22',
+    notes: '', sources: [], origin: 'manual', review: 'accepted', external_id: 'manual:rnauk2026', created_by: ME, created_at: now(), updated_at: now() },
+  { id: uuid(), name: 'Spatial Omics in Cancer Workshop', start_date: '2027-10-04', end_date: '2027-10-06', date_status: 'confirmed', topics: ['spatial-omics', 'cancer'],
+    url: 'https://www.embl.org/events/spatial-cancer-27', region: 'Europe', organiser: 'EMBL events', notes: 'Found automatically on EMBL events. Matched: spatial, cancer.',
+    sources: [], origin: 'discovered', review: 'suggested', relevance: 1.5, external_id: 'found:embl.org/events/spatial-cancer-27', created_by: null, created_at: now(), updated_at: now() },
+);
 const P1 = uuid(), P2 = uuid(), PR1 = uuid();
 DB.papers.push(
   { id: P1, title: 'TP53 loss drives organoid fitness', authors: 'Smith, John; Doe, Ann', journal: 'Nature', year: 2021, abstract: 'An abstract about TP53.', doi: '10.1000/a', pmid: '111', arxiv_id: null, url: null, pdf_url: null, bibtex_key: null, entry_type: 'article', tags: ['tp53', 'organoids'], added_by: ME, created_at: now(), updated_at: now() },
@@ -52,8 +64,14 @@ const DEFAULTS = {
     return { id: logId++, user_id: ME, email: me.email, role: me.role, site: 'portal', ip: '203.0.113.5', country: 'GB', user_agent: navigator.userAgent, geo: null, created_at: now() };
   },
   paper_links: () => ({ created_by: ME, created_at: now(), score: null, shared: null, note: null }),
+  conferences: () => ({ id: uuid(), topics: [], sources: [], notes: '', date_status: 'confirmed', origin: 'manual', review: 'accepted', created_by: ME, created_at: now(), updated_at: now() }),
+  conference_plans: () => ({ user_id: ME, note: '', updated_at: now() }),
+  conference_updates: () => ({ id: uuid(), payload: {}, resolved: false, created_by: ME, created_at: now() }),
+  conference_sources: () => ({ id: uuid(), kind: 'listing', enabled: true, created_by: ME, created_at: now() }),
+  portal_settings: () => ({ updated_by: ME, updated_at: now() }),
 };
-const UNIQUE = { papers: [['id'], ['doi'], ['pmid'], ['arxiv_id']], paper_links: [['source_id', 'target_id', 'kind']], product_events: [['product_id', 'external_id']], product_projects: [['product_id', 'project_id']], paper_notes: [['paper_id', 'user_id']], project_papers: [['project_id', 'paper_id']], allowlist: [['email']] };
+const UNIQUE = { papers: [['id'], ['doi'], ['pmid'], ['arxiv_id']], paper_links: [['source_id', 'target_id', 'kind']], product_events: [['product_id', 'external_id']], product_projects: [['product_id', 'project_id']], paper_notes: [['paper_id', 'user_id']], project_papers: [['project_id', 'paper_id']], allowlist: [['email']],
+  conferences: [['external_id']], conference_plans: [['conference_id', 'user_id']], conference_updates: [['conference_id', 'external_id']], conference_sources: [['url']], portal_settings: [['key']] };
 
 function snapshot(p, note) {
   const { last_change_note, version, created_at, updated_at, last_edited_by, ...snap } = p;
