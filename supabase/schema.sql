@@ -323,6 +323,47 @@ create table if not exists public.product_events (
 create index if not exists product_events_recent_idx on public.product_events (created_at desc);
 create index if not exists product_events_product_idx on public.product_events (product_id, event_date desc);
 
+-- ---------------------------------------------------------------------
+-- Fields: a saved selection of papers to analyse (keywords, tags, projects,
+-- hand-picked papers), and the items members curate from the analysis.
+-- ---------------------------------------------------------------------
+create table if not exists public.fields (
+  id           uuid primary key default gen_random_uuid(),
+  name         text not null,
+  description  text not null default '',
+  keywords     text,                                -- "telomere crisis, \"alternative lengthening\""
+  tags         text[] not null default '{}',
+  project_ids  uuid[] not null default '{}',
+  paper_ids    uuid[] not null default '{}',        -- added by hand
+  excluded_ids uuid[] not null default '{}',        -- removed by hand
+  year_from    int,
+  year_to      int,
+  created_by   uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now()
+);
+
+create table if not exists public.field_items (
+  id          uuid primary key default gen_random_uuid(),
+  field_id    uuid not null references public.fields(id) on delete cascade,
+  kind        text not null check (kind in ('question','milestone','technology','note')),
+  text        text not null,
+  paper_id    uuid references public.papers(id) on delete set null,
+  status      text not null default 'open' check (status in ('open','partly_answered','resolved','not_applicable')),
+  note        text,
+  created_by  uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists field_items_field_idx on public.field_items (field_id, kind);
+
+drop trigger if exists fields_touch on public.fields;
+create trigger fields_touch before update on public.fields
+  for each row execute function public.touch_updated_at();
+drop trigger if exists field_items_touch on public.field_items;
+create trigger field_items_touch before update on public.field_items
+  for each row execute function public.touch_updated_at();
+
 drop trigger if exists products_touch on public.products;
 create trigger products_touch before update on public.products
   for each row execute function public.touch_updated_at();
@@ -356,6 +397,8 @@ alter table public.paper_links      enable row level security;
 alter table public.products         enable row level security;
 alter table public.product_projects enable row level security;
 alter table public.product_events   enable row level security;
+alter table public.fields           enable row level security;
+alter table public.field_items      enable row level security;
 
 -- Nothing is readable by anonymous visitors.
 revoke all on all tables in schema public from anon;
@@ -368,7 +411,7 @@ begin
            where schemaname = 'public'
              and tablename in ('allowlist','profiles','papers','paper_notes','projects',
                                'project_versions','project_papers','project_updates','paper_links',
-                               'products','product_projects','product_events') loop
+                               'products','product_projects','product_events','fields','field_items') loop
     execute format('drop policy %I on public.%I', p.policyname, p.tablename);
   end loop;
 end $$;
@@ -425,6 +468,18 @@ create policy prodproj_all on public.product_projects for all to authenticated
 create policy prodev_read   on public.product_events for select to authenticated using (public.is_member());
 create policy prodev_insert on public.product_events for insert to authenticated with check (public.is_member());
 create policy prodev_delete on public.product_events for delete to authenticated
+  using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
+
+-- fields and curated items: the whole lab reads and edits; creator/admin deletes
+create policy fields_read   on public.fields for select to authenticated using (public.is_member());
+create policy fields_insert on public.fields for insert to authenticated with check (public.is_member());
+create policy fields_update on public.fields for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy fields_delete on public.fields for delete to authenticated
+  using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
+create policy fitems_read   on public.field_items for select to authenticated using (public.is_member());
+create policy fitems_insert on public.field_items for insert to authenticated with check (public.is_member());
+create policy fitems_update on public.field_items for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy fitems_delete on public.field_items for delete to authenticated
   using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
 
 create policy updates_read   on public.project_updates for select to authenticated using (public.is_member());

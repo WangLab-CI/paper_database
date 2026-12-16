@@ -36,6 +36,7 @@ export async function graphView(root, { params }) {
           <label><input type="checkbox" data-type="person"> People</label>
           <label><input type="checkbox" id="g-orphans"> Unconnected papers</label>
           <label><input type="checkbox" id="g-archived"> Archived projects</label>
+          <label><input type="checkbox" id="g-plabels"> Paper labels</label>
         </fieldset>
         <fieldset><legend>Paper ↔ paper links</legend>
           <label><input type="checkbox" data-link="cites" checked> <span style="color:${PL.cites.color}">━▶</span> Citations</label>
@@ -49,7 +50,7 @@ export async function graphView(root, { params }) {
           <input type="range" id="g-depth" min="1" max="4" value="2"></label>
         <div class="row wrap">
           <button id="g-clear" class="small">Show all</button>
-          <button id="g-physics" class="small">Freeze layout</button>
+          <button id="g-physics" class="small" title="Recompute the layout, then freeze it">Re-arrange</button>
           <button id="g-fit" class="small">Fit</button>
         </div>
         <div class="legend small">
@@ -60,7 +61,8 @@ export async function graphView(root, { params }) {
           <div class="muted">Edges project→paper coloured by relation:
             ${Object.entries(COLORS.rel).map(([k, c]) => `<span style="color:${c}">■</span> ${k}`).join(' ')}</div>
         </div>
-        <div id="g-info" class="g-info"><p class="muted small">Click a node for details; double-click to focus its neighbourhood.</p></div>
+        <div id="g-info" class="g-info"><p class="muted small">Click a node to highlight its connections and see details; click empty space to clear.
+          Double-click to show only its neighbourhood. Drag nodes to tidy; the layout stays put.</p></div>
       </aside>
       <div id="g-canvas" class="graph-canvas"></div>
     </div>`;
@@ -80,6 +82,7 @@ export async function graphView(root, { params }) {
     const minDeg = +$('#g-mindeg').value;
     const withOrphans = $('#g-orphans').checked;
     const withArchived = $('#g-archived').checked;
+    const paperLabels = $('#g-plabels').checked;
     const kinds = new Set([...root.querySelectorAll('[data-link]')].filter((c) => c.checked).map((c) => c.dataset.link));
     const pl = plinks.filter((l) => kinds.has(l.kind));
     const plinked = new Set(pl.flatMap((l) => [l.source_id, l.target_id]));
@@ -98,9 +101,9 @@ export async function graphView(root, { params }) {
       const hasTag = (p.tags || []).some(keepTag);
       if (!withOrphans && !hasTag && !linkedPapers.has(p.id) && !plinked.has(p.id)) continue;
       const fa = authorsShort(p.authors, 1).replace(' et al.', '') || 'Anon';
-      nodes.set(`paper:${p.id}`, { id: `paper:${p.id}`, label: `${fa} ${p.year || ''}`, shape: 'dot', size: 8,
-        color: COLORS.paper, font: { color: fontColor, size: 11 }, title: p.title, group: 'paper', ref: p });
-      for (const t of p.tags || []) if (keepTag(t)) edges.push({ from: `paper:${p.id}`, to: `tag:${t}`, color: { color: dark ? '#555' : '#ccc' }, width: 0.7 });
+      nodes.set(`paper:${p.id}`, { id: `paper:${p.id}`, label: paperLabels ? `${fa} ${p.year || ''}` : '', shape: 'dot', size: 8,
+        color: COLORS.paper, font: { color: fontColor, size: 11 }, title: `${p.title}\n${fa} ${p.year || ''}`, group: 'paper', ref: p, shortLabel: `${fa} ${p.year || ''}` });
+      for (const t of p.tags || []) if (keepTag(t)) edges.push({ from: `paper:${p.id}`, to: `tag:${t}`, color: { color: dark ? '#444' : '#ddd' }, width: 0.5 });
     }
     if (show.tag) for (const [t, n] of tagUse) if (n >= minDeg)
       nodes.set(`tag:${t}`, { id: `tag:${t}`, label: t, shape: 'triangle', size: 8 + Math.min(20, n * 1.2),
@@ -150,9 +153,11 @@ export async function graphView(root, { params }) {
 
   const nodesDS = new vis.DataSet(), edgesDS = new vis.DataSet();
   const network = new vis.Network($('#g-canvas'), { nodes: nodesDS, edges: edgesDS }, {
-    interaction: { hover: true, tooltipDelay: 150, navigationButtons: false, keyboard: false },
-    physics: { solver: 'forceAtlas2Based', forceAtlas2Based: { gravitationalConstant: -60, springLength: 90, avoidOverlap: 0.3 },
-      stabilization: { iterations: 250, updateInterval: 50 } },
+    // The layout is computed before drawing, then physics is switched off so nothing drifts.
+    physics: { enabled: true, solver: 'forceAtlas2Based',
+      forceAtlas2Based: { gravitationalConstant: -80, centralGravity: 0.008, springLength: 110, springConstant: 0.06, damping: 0.6, avoidOverlap: 0.6 },
+      minVelocity: 1.5, stabilization: { enabled: true, iterations: 600, updateInterval: 100, fit: true } },
+    interaction: { hover: true, tooltipDelay: 150, navigationButtons: false, keyboard: false, hideEdgesOnDrag: true },
     edges: { smooth: false, selectionWidth: 2 },
     layout: { improvedLayout: false },
   });
@@ -166,7 +171,42 @@ export async function graphView(root, { params }) {
   const canvas = $('#g-canvas');
   window.addEventListener('hashchange', alive, { once: true });
 
-  let physicsOn = true;
+  // Run the layout off-screen, then freeze it.
+  function freezeWhenStable() {
+    network.once('stabilizationIterationsDone', () => {
+      if (!alive()) return;
+      network.setOptions({ physics: { enabled: false } });
+      network.fit({ animation: false });
+      if (focus) { network.selectNodes([focus]); showInfo(focus); highlight(focus); }
+    });
+  }
+  function relayout() {
+    network.setOptions({ physics: { enabled: true } });
+    freezeWhenStable();
+    network.stabilize(600);
+  }
+
+  // Highlight a node and its direct neighbours; fade the rest.
+  let highlighted = null;
+  const FADE = dark ? 'rgba(120,120,120,0.18)' : 'rgba(180,180,180,0.25)';
+  function highlight(id) {
+    const keep = new Set([id, ...network.getConnectedNodes(id)]);
+    nodesDS.update(nodesDS.get().map((n) => keep.has(n.id)
+      ? { id: n.id, color: n.baseColor || n.color, font: { ...(n.font || {}), color: n.group === 'project' ? '#fff' : fontColor },
+        label: n.group === 'paper' ? n.shortLabel : n.label }
+      : { id: n.id, color: { background: FADE, border: FADE }, font: { ...(n.font || {}), color: FADE },
+        label: n.group === 'paper' && !$('#g-plabels').checked ? '' : n.label }));
+    edgesDS.update(edgesDS.get().map((e) => ({ id: e.id, hidden: !(e.from === id || e.to === id) })));
+    highlighted = id;
+  }
+  function clearHighlight() {
+    if (!highlighted) return;
+    nodesDS.update(nodesDS.get().map((n) => ({ id: n.id, color: n.baseColor || n.color, font: n.baseFont || n.font,
+      label: n.group === 'paper' && !$('#g-plabels').checked ? '' : (n.group === 'paper' ? n.shortLabel : n.label) })));
+    edgesDS.update(edgesDS.get().map((e) => ({ id: e.id, hidden: false })));
+    highlighted = null;
+  }
+
   function render() {
     const full = build();
     if (focus && !full.nodes.some((n) => n.id === focus)) {
@@ -176,10 +216,12 @@ export async function graphView(root, { params }) {
       if (cb && !cb.checked) { cb.checked = true; return render(); }
     }
     const g = focus ? neighbourhood(full, focus, +$('#g-depth').value) : full;
+    highlighted = null;
     nodesDS.clear(); edgesDS.clear();
-    nodesDS.add(g.nodes); edgesDS.add(g.edges.map((e, i) => ({ id: i, ...e })));
-    if (!physicsOn) { physicsOn = true; network.setOptions({ physics: { enabled: true } }); $('#g-physics').textContent = 'Freeze layout'; }
-    if (focus) { network.once('stabilized', () => { network.selectNodes([focus]); showInfo(focus); network.fit({ animation: true }); }); }
+    network.setOptions({ physics: { enabled: true } });
+    freezeWhenStable();
+    nodesDS.add(g.nodes.map((n) => ({ ...n, baseColor: n.color, baseFont: n.font })));
+    edgesDS.add(g.edges.map((e, i) => ({ id: i, ...e })));
     $('#g-clear').disabled = !focus;
     if (!g.nodes.length) $('#g-info').innerHTML = '<p class="muted">Nothing to show — add tags to papers/projects or lower “min. concept use”.</p>';
   }
@@ -192,7 +234,7 @@ export async function graphView(root, { params }) {
     const nbrs = network.getConnectedNodes(id).map((x) => nodesDS.get(x)).filter(Boolean);
     const nbrList = (type, label) => {
       const xs = nbrs.filter((x) => x.group === type);
-      return xs.length ? `<h4>${label} (${xs.length})</h4><ul>${xs.slice(0, 25).map((x) => `<li><a href="#" data-node="${esc(x.id)}">${esc(x.group === 'paper' ? x.ref.title : x.label)}</a></li>`).join('')}${xs.length > 25 ? '<li class="muted">…</li>' : ''}</ul>` : '';
+      return xs.length ? `<h4>${label} (${xs.length})</h4><ul>${xs.slice(0, 25).map((x) => `<li><a href="#" data-node="${esc(x.id)}">${esc(x.group === 'paper' ? x.ref.title : x.ref?.tag || x.label)}</a></li>`).join('')}${xs.length > 25 ? '<li class="muted">…</li>' : ''}</ul>` : '';
     };
     let head = '';
     if (n.group === 'paper') head = `<h3><a href="#/paper/${r.id}">${esc(r.title)}</a></h3><div class="meta">${esc(authorsShort(r.authors))} ${r.year || ''} ${r.journal ? '· ' + esc(r.journal) : ''}</div><div>${tagChips(r.tags, '#/papers?tag=')}</div>`;
@@ -204,7 +246,7 @@ export async function graphView(root, { params }) {
       ${nbrList('project', 'Projects')}${nbrList('tag', 'Concepts')}${nbrList('paper', 'Papers')}${nbrList('person', 'People')}`;
     $('#g-focus').onclick = () => setFocus(id);
     $('#g-info').querySelectorAll('[data-node]').forEach((a) => (a.onclick = (e) => {
-      e.preventDefault(); network.selectNodes([a.dataset.node]); network.focus(a.dataset.node, { scale: 1.2, animation: true }); showInfo(a.dataset.node);
+      e.preventDefault(); network.selectNodes([a.dataset.node]); network.focus(a.dataset.node, { scale: 1.2, animation: true }); showInfo(a.dataset.node); highlight(a.dataset.node);
     }));
   }
 
@@ -214,9 +256,11 @@ export async function graphView(root, { params }) {
     render();
   }
 
-  network.on('click', (e) => { if (e.nodes[0]) showInfo(e.nodes[0]); });
+  network.on('click', (e) => {
+    if (e.nodes[0]) { showInfo(e.nodes[0]); highlight(e.nodes[0]); }
+    else if (!e.edges.length) clearHighlight();
+  });
   network.on('doubleClick', (e) => { if (e.nodes[0]) setFocus(e.nodes[0]); });
-  network.on('stabilizationIterationsDone', () => { if (alive()) network.fit(); });
 
   root.querySelectorAll('.graph-ctrl input[type=checkbox]').forEach((c) => (c.onchange = render));
   $('#g-mindeg').oninput = (e) => { $('#g-mindeg-v').textContent = e.target.value; };
@@ -225,18 +269,14 @@ export async function graphView(root, { params }) {
   $('#g-depth').onchange = render;
   $('#g-clear').onclick = () => setFocus(null);
   $('#g-fit').onclick = () => network.fit({ animation: true });
-  $('#g-physics').onclick = (e) => {
-    physicsOn = !physicsOn;
-    network.setOptions({ physics: { enabled: physicsOn } });
-    e.target.textContent = physicsOn ? 'Freeze layout' : 'Resume layout';
-  };
+  $('#g-physics').onclick = () => { clearHighlight(); relayout(); };
   $('#g-search').onkeydown = (e) => {
     if (e.key !== 'Enter') return;
     const q = e.target.value.trim().toLowerCase();
     if (!q) return;
-    const hit = nodesDS.get().find((n) => n.label.toLowerCase().includes(q) || (n.title || '').toLowerCase().includes(q));
+    const hit = nodesDS.get().find((n) => (n.label || n.shortLabel || '').toLowerCase().includes(q) || (n.title || '').toLowerCase().includes(q));
     if (!hit) { e.target.classList.add('shake'); setTimeout(() => e.target.classList.remove('shake'), 400); return; }
-    network.selectNodes([hit.id]); network.focus(hit.id, { scale: 1.3, animation: true }); showInfo(hit.id);
+    network.selectNodes([hit.id]); network.focus(hit.id, { scale: 1.3, animation: true }); showInfo(hit.id); highlight(hit.id);
   };
 
   render();

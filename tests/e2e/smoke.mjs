@@ -291,6 +291,14 @@ try {
   await page.press('#g-search', 'Enter');
   await page.waitForSelector('#g-info h3');
   ok('graph renders, search selects node');
+  // the layout must be frozen after it settles: two screenshots 1.5 s apart are identical
+  await page.click('#g-clear').catch(() => {});
+  await page.waitForTimeout(2500);
+  const g1 = await page.locator('#g-canvas canvas').screenshot();
+  await page.waitForTimeout(1500);
+  const g2 = await page.locator('#g-canvas canvas').screenshot();
+  if (!g1.equals(g2)) throw new Error('graph is still moving after layout');
+  ok('graph layout is frozen (no jiggle)');
   await page.click('#g-focus');
   await page.waitForTimeout(800);
   await shot('graph');
@@ -386,12 +394,75 @@ try {
   if (!(await page.inputValue('#lookup-out textarea[name=title]')).includes('ALT telomeres')) throw new Error('PII lookup');
   ok('add literature by Cell/ScienceDirect link (PII → DOI)');
 
+  // ---- Analyze a field
+  await page.evaluate(() => {
+    const D = window.__MOCK_DB__, id = (i) => '00000000-0000-4000-8000-0000000000' + String(10 + i);
+    const mk = (i, year, title, abstract, cited, refs, topic) => ({ id: id(i), title, abstract, authors: 'Author' + i + ', A', journal: 'J', year, tags: [],
+      doi: null, pmid: null, arxiv_id: null, url: null, pdf_url: null, bibtex_key: null, entry_type: 'article', added_by: D.profiles[0].id,
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(), openalex_id: 'WA' + i, refs, cited_by_count: cited,
+      oa_meta: { v: 2, year, topics: [{ name: topic }], keywords: [], mesh: [], authors: [] } });
+    const T = 'Telomere maintenance in cancer', S = 'Spatial tumour ecology';
+    D.papers.push(
+      mk(1, 2012, 'Telomere crisis drives genome instability', 'Telomere crisis causes chromothripsis. How cells escape crisis remains unclear.', 900, [], T),
+      mk(2, 2016, 'ALT telomeres in glioma', 'We used whole-genome sequencing of 200 gliomas. Little is known about how ALT telomeres are maintained in glioma.', 300, ['WA1'], T),
+      mk(3, 2019, 'Organoid models of ALT', 'Organoids were derived from ALT-positive tumours. A CRISPR knockout screen identified dependencies. How ALT telomeres are maintained in organoids remains unclear.', 120, ['WA1', 'WA2'], T),
+      mk(4, 2023, 'Single-cell view of telomere crisis', 'Single-cell RNA-seq of 50,000 cells. Further studies are needed to validate these markers.', 15, ['WA1', 'WA2', 'WA3'], T),
+      mk(5, 2018, 'Spatial niches in PDAC', 'Spatial transcriptomics revealed fibroblast niches. The origin of these niches has not been systematically explored.', 200, [], S),
+      mk(6, 2021, 'CODEX imaging of tumours', 'Using CODEX we mapped immune niches in tumours. Values are mean ± SEM.', 80, ['WA5'], S),
+      mk(7, 2022, 'Visium atlas of tumour niches', 'Spatial transcriptomics atlas of tumour niches.', 40, ['WA5', 'WA6'], S),
+      mk(8, 2024, 'Niche evolution in tumours', 'How tumour niches evolve remains unclear.', 3, ['WA5', 'WA6', 'WA7'], S),
+    );
+    const L = (a, b) => D.paper_links.push({ source_id: id(a), target_id: id(b), kind: 'coupled', score: 0.6, shared: 4, created_by: null, created_at: '' });
+    for (const g of [[1, 2, 3, 4], [5, 6, 7, 8]]) for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) L(g[i], g[j]);
+  });
+  await go('#/analyze');
+  await page.waitForSelector('.sugg-field:has-text("Telomere maintenance in cancer")');
+  await page.click('.sugg-field:has-text("Telomere maintenance in cancer")');
+  await page.waitForSelector('h2:has-text("4 papers selected")');
+  await page.click('[data-tab=tech]');
+  await page.waitForSelector('.tech-row:has-text("Organoids")');
+  await page.click('.tech-row:has-text("Whole-genome sequencing")');
+  await page.waitForSelector('.tech-detail:not([hidden]):has-text("We used whole-genome sequencing of 200 gliomas")');
+  await page.click('[data-tab=questions]');
+  await page.waitForSelector('.qgroup mark:has-text("remains unclear")');
+  const grouped = await page.locator('.qgroup:has-text("ALT telomeres in glioma"):has-text("Organoid models of ALT")').count();
+  if (!grouped) throw new Error('ALT maintenance gaps not grouped');
+  await page.click('[data-tab=milestones]');
+  await page.waitForSelector('.ms-ev:has-text("Telomere crisis drives genome instability") .kind:has-text("Highly cited")');
+  await page.waitForSelector('.ms-ev:has-text("Telomere crisis drives genome instability") .kind:has-text("Central in this set")');
+  await page.waitForSelector('.ms-ev .kind:has-text("First use:"):has-text("Organoids")');
+  ok('analyze: suggested field → technologies (with evidence), open questions (grouped), milestones');
+  await shot('analyze-milestones');
+
+  // keyword selection, save as field, pin, curate
+  await go('#/analyze?field=new');
+  await page.fill('#crit [name=keywords]', 'spatial, niche');
+  await page.click('#crit button.primary');
+  await page.waitForFunction(() => { const m = document.querySelector('.analyze-main h2')?.textContent.match(/(\d+) papers selected/); return m && +m[1] >= 4; });
+  await page.click('#save');
+  await page.fill('.modal [name=name]', 'Spatial tumour ecology');
+  await page.click('.modal button.primary');
+  await page.waitForFunction(() => /field=[\w-]{20,}/.test(location.hash));
+  await page.waitForSelector('.analyze-side h2:has-text("Spatial tumour ecology")');
+  await page.click('[data-tab=questions]');
+  await page.click('.qgroup li:has-text("How tumour niches evolve") [data-pin]');
+  await page.waitForSelector('.qgroup li:has-text("How tumour niches evolve") [data-pin]:has-text("pinned")');
+  await page.click('[data-tab=curated]');
+  await page.waitForSelector('#atab li:has-text("How tumour niches evolve remains unclear")');
+  await page.selectOption('#atab li .ci-status', 'partly_answered');
+  await page.waitForFunction(() => window.__MOCK_DB__.field_items[0]?.status === 'partly_answered');
+  await page.click('[data-tab=tech]');
+  await page.waitForSelector('.tech-row:has-text("Spatial proteomics / multiplex imaging")');
+  if (await page.locator('.tech-row:has-text("Electron microscopy")').count()) throw new Error('SEM counted as electron microscopy');
+  await shot('analyze-tech');
+  ok('analyze: keyword selection saved as field; pin open question; curate status');
+
   // ---- Insights
   await go('#/insights?tab=trends&level=topic');
   await page.waitForSelector('svg.heatmap .hm-cell.s7');
   await page.hover('svg.heatmap .hm-cell.s7 >> nth=0');
   await page.waitForSelector('#viz-tip:not([hidden])');
-  await page.click('svg.heatmap .hm-rl.clickable >> nth=0');
+  await page.click('svg.heatmap .hm-rl.clickable:has-text("Cancer Genomics")');
   await page.waitForSelector('svg.linechart circle.pt.c2');
   ok('insights: topic × year heatmap, tooltip, library-vs-literature trend');
   await shot('insights-trends');

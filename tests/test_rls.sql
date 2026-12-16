@@ -56,6 +56,10 @@ do $$ begin
   exception when unique_violation then null; end;
   insert into product_projects(product_id, project_id) select pr.id, pj.id from products pr, projects pj;
   assert (select count(*) from product_projects)=1, 'product linked to project';
+  insert into fields(name, keywords) values ('Telomere maintenance', 'telomere, "alternative lengthening"');
+  insert into field_items(field_id, kind, text) select id, 'question', 'How is ALT initiated?' from fields;
+  update field_items set status = 'partly_answered';
+  assert (select status from field_items)='partly_answered', 'members curate field items';
   begin insert into paper_links(source_id,target_id,kind) select id,id,'manual' from papers limit 1;
     assert false, 'self link blocked';
   exception when check_violation then null; end;
@@ -79,6 +83,8 @@ end $$;
 -- ---- anon sees nothing
 reset role; set role anon;
 do $$ begin
+  begin perform 1 from fields; assert false, 'anon fields read should fail';
+  exception when insufficient_privilege then null; end;
   begin perform 1 from products; assert false, 'anon products read should fail';
   exception when insufficient_privilege then null; end;
   begin perform 1 from paper_links; assert false, 'anon links read should fail';

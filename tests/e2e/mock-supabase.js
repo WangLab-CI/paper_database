@@ -13,7 +13,7 @@ const DB = window.__MOCK_DB__ = {
   ],
   allowlist: [{ email: 'pi@lab.org', role: 'admin', created_at: now() }, { email: 'stu@lab.org', role: 'member', created_at: now() }],
   access_log: [],
-  papers: [], paper_notes: [], paper_links: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
+  papers: [], paper_notes: [], paper_links: [], fields: [], field_items: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
 };
 const P1 = uuid(), P2 = uuid(), PR1 = uuid();
 DB.papers.push(
@@ -47,6 +47,8 @@ const DEFAULTS = {
   products: () => ({ id: uuid(), aliases: [], tags: [], notes: '', created_by: ME, created_at: now(), updated_at: now() }),
   product_projects: () => ({ created_at: now() }),
   product_events: () => ({ id: uuid(), payload: {}, created_by: ME, created_at: now() }),
+  fields: () => ({ id: uuid(), description: '', tags: [], project_ids: [], paper_ids: [], excluded_ids: [], created_by: ME, created_at: now(), updated_at: now() }),
+  field_items: () => ({ id: uuid(), status: 'open', note: null, paper_id: null, created_by: ME, created_at: now(), updated_at: now() }),
   access_log: () => {   // mimic access_log_stamp(): server fills identity, IP, browser
     const me = DB.profiles.find((x) => x.id === ME);
     return { id: logId++, user_id: ME, email: me.email, role: me.role, site: 'portal', ip: '203.0.113.5', country: 'GB', user_agent: navigator.userAgent, geo: null, created_at: now() };

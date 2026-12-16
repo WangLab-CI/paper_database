@@ -320,3 +320,30 @@ button.star.on { color: #c98500; }
 tr.row-warn td { background: color-mix(in srgb, var(--danger) 7%, transparent); }
 .filters-inline select, .filters-inline input { width: auto !important; }
 .access-notice { margin-top: 14px; font-size: .78em; }
+
+/* analyze */
+main.view-analyze { max-width: 1440px; }
+.analyze-wrap { display: grid; grid-template-columns: 340px 1fr; gap: 16px; align-items: start; }
+.analyze-side { position: sticky; top: 70px; max-height: calc(100vh - 86px); overflow-y: auto; }
+.analyze-side h2 { margin-top: 0; }
+.sugg-fields { display: flex; flex-direction: column; gap: 6px; }
+.sugg-field { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; text-align: left; white-space: normal; padding: 7px 10px; }
+.tech-tbl td { vertical-align: middle; }
+.tech-row { cursor: pointer; }
+.tech-row:hover { background: var(--hover); }
+.nbar { display: inline-block; width: 60px; height: 8px; background: var(--seq-0); border-radius: 0 3px 3px 0; vertical-align: middle; overflow: hidden; }
+.nbar span { display: block; height: 100%; background: var(--seq-4); }
+svg.strip .hm-cell { stroke: none; }
+.qgroup { border-left: 3px solid var(--line); padding-left: 12px; margin: 14px 0; }
+.qgroup h3 { margin-top: 0; }
+.q mark { background: var(--del); color: inherit; padding: 0 2px; border-radius: 3px; }
+.ms-timeline > li { margin-bottom: 18px; }
+.ms-year { font-weight: 700; margin-bottom: 4px; }
+.ms-ev { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+.ms-ev.pinned { border-color: var(--accent); }
+.ms-ev .kind.k-highly_cited, .ms-ev .kind.k-central, .ms-ev .kind.k-tech_first { color: var(--accent); border-color: var(--accent); }
+@media (max-width: 900px) { .analyze-wrap { grid-template-columns: 1fr; } .analyze-side { position: static; max-height: none; } }
+.analyze-side .yr { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sugg-box { margin: 4px 0 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.sugg-box summary { cursor: pointer; }
+.sugg-box .sugg-fields { margin-top: 8px; }
