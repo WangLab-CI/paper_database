@@ -6,6 +6,8 @@ import { esc, md, toast, fail, authorsShort, fmtDate } from '../util.js';
 import { modal, confirmDialog, tagInputHtml, readTags, formData } from '../ui.js';
 import { paperPicker } from './papers.js';
 import { selectPapers, findTechnologies, extractOpenQuestions, groupQuestions, milestones, suggestFields } from '../analysis.js';
+import { findPlatforms, comparePlatforms, fieldTermsToQuery, platformMix, PLATFORMS } from '../platforms.js';
+import { epmcUrl } from '../products-lib.js';
 
 const TABS = [['papers', 'Papers'], ['tech', 'Enabling technologies'], ['questions', 'Open questions'], ['milestones', 'Milestones'], ['curated', 'Curated']];
 const STATUS = [['open', 'Open'], ['partly_answered', 'Partly answered'], ['resolved', 'Resolved'], ['not_applicable', 'Not applicable']];
@@ -20,7 +22,7 @@ export async function analyzeView(root, { params }) {
     fetchAll('papers', 'id,title,authors,year,journal,abstract,tags,doi,openalex_id,refs,cited_by_count,oa_meta'),
     fetchAll('project_papers', 'project_id,paper_id'),
     sb.from('projects').select('id,title,status').order('title').then(check),
-    sb.from('products').select('name,aliases,category').then(check).catch(() => []),
+    sb.from('products').select('name,vendor,aliases,category').then(check).catch(() => []),
     fetchAll('paper_links', 'source_id,target_id,kind,score').catch(() => []),
     sb.from('fields').select('*').order('name').then(check),
     allTags(),
@@ -113,7 +115,7 @@ function renderPage(root, tab) {
 
   const el = root.querySelector('#atab');
   if (!set.length) { el.innerHTML = '<p class="muted">Choose papers on the left, or click a suggested field.</p>'; return; }
-  const tech = findTechnologies(set, data.products.map((p) => ({ name: p.name, aliases: p.aliases, category: 'Lab-tracked products' })));
+  const tech = findTechnologies(set);
   if (tab === 'papers') papersTab(el, set, root, tab);
   else if (tab === 'tech') techTab(el, set, tech);
   else if (tab === 'questions') questionsTab(el, set);
@@ -190,7 +192,21 @@ function yearBars(set) {
 }
 
 // ------------------------------------------------------------------ technologies
-function techTab(el, set, tech) {
+function techTab(el, set, tech, view = el.dataset.view || 'classes') {
+  el.dataset.view = view;
+  const platforms = findPlatforms(set, data.products);
+  el.innerHTML = `
+    <nav class="subtabs">${[['classes', 'Technology classes'], ['platforms', 'Platforms & products'], ['fields', 'Across fields (literature)']]
+      .map(([k, l]) => `<a href="#" data-view="${k}" class="${k === view ? 'active' : ''}">${l}</a>`).join('')}</nav>
+    <div id="tview"></div>`;
+  el.querySelectorAll('[data-view]').forEach((a) => (a.onclick = (e) => { e.preventDefault(); techTab(el, set, tech, a.dataset.view); }));
+  const box = el.querySelector('#tview');
+  if (view === 'classes') techClasses(box, set, tech, platforms);
+  else if (view === 'platforms') techPlatforms(box, set, platforms);
+  else techAcrossFields(box, platforms);
+}
+
+function techClasses(el, set, tech, platforms) {
   const ys = set.map((p) => p.oa_meta?.year ?? p.year).filter(Boolean);
   const y0 = Math.min(...ys), y1 = Math.max(...ys);
   const cats = [...new Set(tech.map((t) => t.category))];
@@ -200,18 +216,26 @@ function techTab(el, set, tech) {
     return `<svg width="${n * w}" height="12" class="strip">${Array.from({ length: n }, (_, i) => { const v = t.byYear[y0 + i] || 0; const s = v ? Math.min(7, 1 + Math.floor((v / mx) * 6.99)) : 0;
       return `<rect class="hm-cell s${s}" x="${i * w}" y="0" width="${w - 1}" height="12"><title>${y0 + i}: ${v}</title></rect>`; }).join('')}</svg>`;
   };
+  const mix = (t) => {
+    const ps = platforms.filter((p) => p.cls === t.name);
+    if (!ps.length) return '';
+    const unnamed = t.n - new Set(ps.flatMap((p) => p.papers.map((h) => h.id))).size;
+    return `<div class="pmix"><b class="small">Platforms used</b>${ps.map((p) => `<div class="pm-row"><span>${esc(p.name)} <span class="muted">${esc(p.vendor)}</span></span>
+      <span class="nbar"><span style="width:${Math.round((p.n / t.n) * 100)}%"></span></span> <span class="small">${p.n} (${Math.round((p.n / t.n) * 100)}%)</span></div>`).join('')}
+      ${unnamed > 0 ? `<div class="small muted">${unnamed} paper${unnamed > 1 ? 's' : ''} do not name a platform.</div>` : ''}</div>`;
+  };
   const items = [];
   el.innerHTML = `
-    <p class="muted small">Methods and platforms named in titles and abstracts, matched against a curated list of ~45 techniques plus the products tracked under Tech.
-      Counts are papers mentioning the method, which includes papers that only discuss it. Click a row for the papers and the sentence that mentions it.
-      The coloured strip shows papers per year, ${y0}–${y1}.</p>
+    <p class="muted small">Broad technique classes named in titles and abstracts (curated list of ~45). Counts are papers mentioning the technique, which includes papers
+      that only discuss it. Click a class for the <b>specific platforms</b> it is done with and the sentence that mentions it. The coloured strip shows papers per year, ${y0}–${y1}.</p>
     <div class="row wrap small">Category: <a href="#" class="tag active" data-cat="">All</a>${cats.map((c) => `<a href="#" class="tag" data-cat="${esc(c)}">${esc(c)}</a>`).join('')}</div>
-    ${tech.length ? `<table class="tbl tech-tbl"><thead><tr><th>Technology</th><th>Category</th><th>Papers</th><th>First used</th><th>${y0}–${y1}</th><th></th></tr></thead><tbody>
+    ${tech.length ? `<table class="tbl tech-tbl"><thead><tr><th>Technology class</th><th>Category</th><th>Papers</th><th>First used</th><th>${y0}–${y1}</th><th></th></tr></thead><tbody>
       ${tech.map((t, i) => { items.push({ kind: 'technology', text: `${t.name}: used in ${t.n} papers (${t.firstYear}–${t.lastYear})` });
-        return `<tr class="tech-row" data-i="${i}" data-cat="${esc(t.category)}"><td><b>${esc(t.name)}</b></td><td class="small muted">${esc(t.category)}</td>
+        const np = platforms.filter((p) => p.cls === t.name).length;
+        return `<tr class="tech-row" data-i="${i}" data-cat="${esc(t.category)}"><td><b>${esc(t.name)}</b>${np ? ` <span class="pill ex">${np} platform${np > 1 ? 's' : ''}</span>` : ''}</td><td class="small muted">${esc(t.category)}</td>
           <td><span class="nbar"><span style="width:${Math.round(t.share * 100)}%"></span></span> ${t.n} <span class="muted small">(${Math.round(t.share * 100)}%)</span></td>
           <td>${t.firstYear || ''}</td><td>${strip(t)}</td><td><button class="small ghost" data-pin="${i}">Pin</button></td></tr>
-          <tr class="tech-detail" data-for="${i}" hidden><td colspan="6"><ul class="small">${t.papers.slice(0, 25).map((h) => {
+          <tr class="tech-detail" data-for="${i}" hidden><td colspan="6">${mix(t)}<ul class="small">${t.papers.slice(0, 25).map((h) => {
             const p = data.byId.get(h.id); return `<li>${plink(p)} <span class="muted">${h.year || ''}</span><br><span class="muted">“${esc(h.snippet)}”</span></li>`; }).join('')}</ul>
             ${t.papers.length > 25 ? `<p class="muted small">…and ${t.papers.length - 25} more</p>` : ''}</td></tr>`; }).join('')}
     </tbody></table>` : '<p class="muted">No known technologies mentioned in these titles/abstracts.</p>'}`;
@@ -226,6 +250,100 @@ function techTab(el, set, tech) {
     el.querySelectorAll('.tech-detail').forEach((d) => { d.hidden = true; });
   }));
   bindPins(el, items);
+}
+
+// Platforms in this set vs a comparison set from the library
+function techPlatforms(el, set, platforms, cmpKey = el.dataset.cmp || 'rest') {
+  el.dataset.cmp = cmpKey;
+  const setIds = new Set(set.map((p) => p.id));
+  const suggestions = suggestFields(data.papers, data.links);
+  const options = [['rest', 'Rest of the library'],
+    ...data.fields.filter((f) => f.id !== field?.id).map((f) => [`field:${f.id}`, `Field: ${f.name}`]),
+    ...suggestions.map((g, i) => [`sugg:${i}`, `Suggested: ${g.name}`])];
+  let other;
+  if (cmpKey === 'rest') other = data.papers.filter((p) => !setIds.has(p.id));
+  else if (cmpKey.startsWith('field:')) { const f = data.fields.find((x) => `field:${x.id}` === cmpKey); other = f ? selectPapers(data.papers, { ...EMPTY, ...f }, data.projectLinks) : []; }
+  else { const g = suggestions[+cmpKey.split(':')[1]]; const ids = new Set(g?.paperIds || []); other = data.papers.filter((p) => ids.has(p.id)); }
+  const rows = comparePlatforms(platforms, findPlatforms(other, data.products), set.length, other.length);
+  const classes = [...new Set(rows.map((r) => r.cls))];
+  const pct = (x) => `${(x * 100).toFixed(x < 0.1 ? 1 : 0)}%`;
+  const items = [];
+  el.innerHTML = `
+    <p class="muted small">Specific instruments, assays and kits named in titles and abstracts (catalogue of ${PLATFORMS.length}, plus the products tracked under Tech).
+      Share = papers naming the platform ÷ papers in the set. Comparing shares shows which platforms this field chooses more, or less, than the comparison set.
+      With few papers, treat differences as leads to check, not estimates.</p>
+    <label class="row small">Compare with <select id="cmp">${options.map(([v, l]) => `<option value="${esc(v)}" ${v === cmpKey ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <span class="muted">(${other.length} papers)</span></label>
+    ${rows.length ? classes.map((c) => `<h3>${esc(c)}</h3><table class="tbl plat-tbl"><thead><tr><th>Platform</th><th>Vendor</th><th>This set (${set.length})</th><th>Comparison (${other.length})</th><th></th><th></th></tr></thead><tbody>
+      ${rows.filter((r) => r.cls === c).map((r) => { const i = items.push({ kind: 'technology', text: `${r.name} (${r.vendor}): ${r.n} of ${set.length} papers in this field` }) - 1;
+        const diff = r.only === 'set' ? '<span class="pill new">only here</span>' : r.only === 'other' ? '<span class="pill rep">not used here</span>'
+          : r.ratio >= 1.5 ? `<span class="pill new">${r.ratio.toFixed(1)}× more here</span>` : r.ratio <= 0.67 ? `<span class="pill rep">${(1 / r.ratio).toFixed(1)}× less here</span>` : '<span class="muted small">similar</span>';
+        return `<tr><td><b>${esc(r.name)}</b></td><td class="small muted">${esc(r.vendor)}</td>
+          <td><span class="nbar"><span style="width:${Math.round(r.share * 100)}%"></span></span> ${r.n} <span class="muted small">(${pct(r.share)})</span></td>
+          <td><span class="nbar alt"><span style="width:${Math.round(r.shareOther * 100)}%"></span></span> ${r.nOther} <span class="muted small">(${pct(r.shareOther)})</span></td>
+          <td>${diff}</td><td>${r.n ? `<button class="small ghost" data-pin="${i}">Pin</button>` : ''}</td></tr>`; }).join('')}</tbody></table>`).join('')
+      : '<p class="muted">No specific platforms are named in these papers or the comparison set.</p>'}`;
+  el.querySelector('#cmp').onchange = (e) => techPlatforms(el, set, platforms, e.target.value);
+  bindPins(el, items);
+}
+
+// Whole-literature comparison: platform mix within a class, per field, from Europe PMC counts.
+function techAcrossFields(el, platforms) {
+  const classes = [...new Set([...PLATFORMS.map((p) => p.cls), ...data.products.map((p) => p.category).filter(Boolean)])];
+  const used = new Map(); for (const p of platforms) used.set(p.cls, (used.get(p.cls) || 0) + p.n);
+  const defCls = [...used].sort((a, b) => b[1] - a[1])[0]?.[0] || 'Spatial transcriptomics';
+  const thisField = crit.keywords || field?.name || '';
+  const y = new Date().getFullYear();
+  el.innerHTML = `
+    <p class="muted small">Which platforms different fields use for the same kind of experiment, across the whole literature rather than your library.
+      For each field and platform, the portal counts Europe PMC records that mention the platform <i>and</i> match the field terms (full text for open-access papers,
+      abstracts otherwise), then shows each platform's share of all platform mentions in that field, so large and small fields compare fairly.
+      Counts include papers that only cite or discuss a platform.</p>
+    <form id="xf" class="xf">
+      <label>Technology class<select name="cls">${classes.map((c) => `<option ${c === defCls ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+      <label>Field A <small class="muted">this field</small><input name="f1" value="${esc(thisField)}" placeholder="e.g. telomere, ALT"></label>
+      <label>Field B<input name="f2" placeholder="e.g. neuroscience, brain"></label>
+      <label>Field C<input name="f3" placeholder="e.g. cancer, tumour"></label>
+      <label>Published since<select name="since">${[2, 3, 5, 10].map((n) => `<option value="${y - n + 1}" ${n === 5 ? 'selected' : ''}>${y - n + 1}</option>`).join('')}</select></label>
+      <button class="primary">Compare</button>
+    </form>
+    <p class="muted small">Field terms: commas mean “or”, words within a term must all appear, quotes for exact phrases.</p>
+    <div id="xf-out"></div>`;
+  const form = el.querySelector('#xf');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(form);
+    const out = el.querySelector('#xf-out');
+    const pls = [...PLATFORMS.filter((p) => p.cls === d.cls),
+      ...data.products.filter((p) => p.category === d.cls && !PLATFORMS.some((x) => x.cls === d.cls && x.name.toLowerCase().startsWith(p.name.toLowerCase())))
+        .map((p) => ({ name: p.name, vendor: p.vendor || '', q: [p.name, ...(p.aliases || [])].map((a) => `"${a.replace(/"/g, '')}"`).join(' OR ') }))];
+    const fields = [['All literature', ''], ...[d.f1, d.f2, d.f3].map((t) => [t.trim(), fieldTermsToQuery(t)]).filter(([t]) => t)];
+    if (!pls.length) { out.innerHTML = '<p class="muted">No platforms are catalogued for this class.</p>'; return; }
+    out.innerHTML = `<p class="loading">Counting ${pls.length * fields.length} combinations in Europe PMC…</p>`;
+    const jobs = [];
+    for (const [fname, fq] of fields) for (const pl of pls) jobs.push({ fname, pl: pl.name, q: fq ? `(${pl.q}) AND ${fq}` : `(${pl.q})` });
+    try {
+      const counts = {};
+      for (let i = 0; i < jobs.length; i += 6) {
+        await Promise.all(jobs.slice(i, i + 6).map(async (j) => {
+          const r = await (await fetch(epmcUrl(j.q, { from: `${d.since}-01-01`, pageSize: 1 }))).json();
+          (counts[j.fname] ||= {})[j.pl] = r.hitCount || 0;
+        }));
+        const pr = out.querySelector('.loading'); if (pr) pr.textContent = `Counting… ${Math.min(i + 6, jobs.length)} / ${jobs.length}`;
+      }
+      const mix = platformMix(counts);
+      const names = fields.map(([f]) => f);
+      const order = [...pls].sort((a, b) => (counts['All literature'][b.name] || 0) - (counts['All literature'][a.name] || 0));
+      const step = (x) => (x <= 0 ? 0 : Math.min(7, 1 + Math.floor(x * 6.999 / 0.6)));   // 60%+ share = darkest
+      out.innerHTML = `
+        <div class="hm-wrap"><table class="tbl xf-tbl"><thead><tr><th>${esc(d.cls)} platform</th>${names.map((f) => `<th>${esc(f)}<br><span class="muted small">${mix[f].total.toLocaleString()} mentions</span></th>`).join('')}</tr></thead>
+        <tbody>${order.map((pl) => `<tr><td><b>${esc(pl.name)}</b> <span class="muted small">${esc(pl.vendor)}</span></td>${names.map((f) => {
+          const sh = mix[f].shares[pl.name] || 0, n = counts[f][pl.name] || 0;
+          return `<td class="xf-cell"><span class="sw s${step(sh)}"></span> ${mix[f].total ? `${Math.round(sh * 100)}%` : '–'} <span class="muted small">(${n.toLocaleString()})</span></td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+        <p class="muted small">Europe PMC records published since ${d.since}. Percentages are each platform's share of all mentions of ${esc(d.cls)} platforms within that column;
+          one paper mentioning two platforms counts for both. Queries: ${fields.filter(([, q]) => q).map(([f, q]) => `<code>${esc(f)}</code> → <code>${esc(q)}</code>`).join('; ')}.</p>`;
+    } catch (err) { out.innerHTML = `<p class="error">Europe PMC: ${esc(err.message)}</p>`; }
+  };
 }
 
 // ------------------------------------------------------------------ open questions

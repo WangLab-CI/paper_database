@@ -85,6 +85,13 @@ await page.route('https://api.crossref.org/**', (route) => {
 // Fake Europe PMC (technology tracking)
 await page.route('https://www.ebi.ac.uk/europepmc/**', (route) => {
   const u = decodeURIComponent(route.request().url());
+  // platform × field counts (pageSize=1 with a platform query): MERFISH-heavy neuroscience, Xenium/Visium-heavy cancer
+  if (/pageSize=1(&|$)/.test(u) && u.includes('FIRST_PDATE') && !u.includes('PUB_YEAR')) {
+    const base = u.includes('"MERFISH"') ? 100 : u.includes('"Xenium"') ? 150 : u.includes('"Visium HD"') ? 50 : u.includes('"Visium" NOT') ? 200 : 5;
+    const mult = u.includes('neuroscience') ? (u.includes('"MERFISH"') ? 3 : 0.2) : u.includes('cancer') ? (u.includes('"MERFISH"') ? 0.3 : 2) : 1;
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify({ hitCount: Math.round(base * mult), resultList: { result: [] } }) });
+  }
   const body = u.includes('PUB_YEAR:')
     ? { hitCount: 10 + (+u.match(/PUB_YEAR:(\d+)/)[1] - 2016) * 7, resultList: { result: [] } }
     : { hitCount: 2, resultList: { result: [
@@ -454,6 +461,30 @@ try {
   await page.click('[data-tab=tech]');
   await page.waitForSelector('.tech-row:has-text("Spatial proteomics / multiplex imaging")');
   if (await page.locator('.tech-row:has-text("Electron microscopy")').count()) throw new Error('SEM counted as electron microscopy');
+  // platform mix inside a class
+  await page.click('.tech-row:has-text("Spatial transcriptomics")');
+  await page.waitForSelector('.tech-detail:not([hidden]) .pmix .pm-row:has-text("Visium")');
+  // platforms vs the rest of the library
+  await page.click('.subtabs a[data-view=platforms]');
+  await page.waitForSelector('.plat-tbl tr:has-text("CODEX / PhenoCycler") .pill:has-text("only here")');
+  await page.selectOption('#cmp', { label: 'Suggested: Telomere maintenance in cancer' });
+  await page.waitForSelector('.plat-tbl tr:has-text("Visium (standard)")');
+  // whole-literature comparison across fields
+  await page.click('.subtabs a[data-view=fields]');
+  await page.selectOption('#xf [name=cls]', 'Spatial transcriptomics');
+  if ((await page.inputValue('#xf [name=f1]')) !== 'spatial, niche') throw new Error('field A should default to this field\'s keywords');
+  await page.fill('#xf [name=f2]', 'neuroscience');
+  await page.fill('#xf [name=f3]', 'cancer');
+  await page.click('#xf button.primary');
+  await page.waitForSelector('.xf-tbl');
+  const row = async (name) => (await page.locator(`.xf-tbl tr:has(td b:text-is("${name}"))`).innerText()).replace(/\s+/g, ' ');
+  const merfish = await row('MERFISH / MERSCOPE'), xenium = await row('Xenium');
+  // columns: All literature | Field A (spatial, niche) | neuroscience | cancer
+  const pcts = (r) => [...r.matchAll(/(\d+)%/g)].map((m) => +m[1]);
+  if (!(pcts(merfish)[2] > pcts(merfish)[3])) throw new Error('MERFISH should dominate neuroscience: ' + merfish);
+  if (!(pcts(xenium)[3] > pcts(xenium)[2])) throw new Error('Xenium should dominate cancer: ' + xenium);
+  await page.locator('.xf-tbl').scrollIntoViewIfNeeded();
+  await shot('platforms-fields');
   await shot('analyze-tech');
   ok('analyze: keyword selection saved as field; pin open question; curate status');
 

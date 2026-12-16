@@ -5,7 +5,6 @@ import { tokenize, textSimilarity } from './links.js';
 import { louvain } from './insights-data.js';
 
 const yearOf = (p) => p.oa_meta?.year ?? p.year ?? null;
-const textOf = (p) => `${p.title || ''}. ${p.abstract || ''}`;
 
 // ------------------------------------------------------------------ selection
 // "Telomere, ALT" → any term; words within a term must all appear; "quoted phrase" exact.
@@ -102,12 +101,12 @@ export const TECH_LEXICON = [
 ];
 
 // Sentence splitter that keeps "e.g." / "et al." / "Fig. 1" intact.
-export function sentences(text) {
+export function sentences(text, minLen = 20) {
   return String(text || '')
     .replace(/\b(e\.g|i\.e|et al|Fig|Figs|vs|approx|ca|cf|resp)\./gi, (m) => m.replace('.', '§'))
     .split(/(?<=[.!?])\s+(?=[A-Z(\[])/)
     .map((s) => s.replace(/§/g, '.').replace(/^(BACKGROUND|INTRODUCTION|METHODS|RESULTS|CONCLUSIONS?|OBJECTIVES?|PURPOSE|AIMS?|SIGNIFICANCE|FINDINGS|INTERPRETATION)\s*:?\s*/i, '').trim())
-    .filter((s) => s.length > 20);
+    .filter((s) => s.length > minLen);
 }
 
 // extra: [{ name, category, aliases[] }] e.g. lab-tracked products from the Tech tab
@@ -119,8 +118,7 @@ export function findTechnologies(papers, extra = []) {
   for (const t of lex) {
     const hits = [];
     for (const p of papers) {
-      const sents = sentences(textOf(p));
-      const s = sents.find((x) => t.re.test(x));
+      const s = [p.title || '', ...sentences(p.abstract, 8)].find((x) => x && t.re.test(x));   // titles always, however short
       if (s) hits.push({ id: p.id, year: yearOf(p), snippet: s.length > 260 ? s.slice(0, 257) + '…' : s, inTitle: t.re.test(p.title || '') });
     }
     if (!hits.length) continue;

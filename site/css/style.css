@@ -347,3 +347,20 @@ svg.strip .hm-cell { stroke: none; }
 .sugg-box { margin: 4px 0 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .sugg-box summary { cursor: pointer; }
 .sugg-box .sugg-fields { margin-top: 8px; }
+
+/* platforms */
+.subtabs { display: flex; gap: 6px; margin: 4px 0 12px; flex-wrap: wrap; }
+.subtabs a { padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); font-size: .9em; }
+.subtabs a.active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.subtabs a:hover { text-decoration: none; }
+.pmix { margin: 4px 0 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; max-width: 560px; }
+.pm-row { display: grid; grid-template-columns: 1fr 70px 70px; gap: 8px; align-items: center; font-size: .9em; margin-top: 3px; }
+.nbar.alt span { background: var(--cat-other); }
+.plat-tbl td, .xf-tbl td { vertical-align: middle; }
+.xf { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.xf label { margin: 0; font-size: .85em; }
+.xf input { min-width: 170px; }
+.xf select { width: auto; display: block; }
+.xf-cell .sw { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: middle; background: var(--seq-0); }
+.xf-cell .sw.s1 { background: var(--seq-1); } .xf-cell .sw.s2 { background: var(--seq-2); } .xf-cell .sw.s3 { background: var(--seq-3); }
+.xf-cell .sw.s4 { background: var(--seq-4); } .xf-cell .sw.s5 { background: var(--seq-5); } .xf-cell .sw.s6 { background: var(--seq-6); } .xf-cell .sw.s7 { background: var(--seq-7); }

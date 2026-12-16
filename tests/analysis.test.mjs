@@ -33,7 +33,7 @@ test('technologies: specific methods, first year, evidence sentence; acronyms ar
   const t = Object.fromEntries(findTechnologies(ps, [{ name: 'Visium HD', aliases: ['Visium'] }]).map((x) => [x.name, x]));
   assert.equal(t['Organoids'].n, 2);
   assert.equal(t['Organoids'].firstYear, 2019);
-  assert.equal(t['Organoids'].papers[0].snippet, 'Organoid drug screens.');
+  assert.equal(t['Organoids'].papers[0].snippet, 'Organoid drug screens');   // the title itself
   assert.ok(t['Single-cell RNA-seq'] && !t['Bulk RNA-seq']);
   assert.ok(t['Spatial transcriptomics'] && t['Spatial proteomics / multiplex imaging']);
   assert.ok(t['CRISPR knockout screens'] && t['Visium HD']);
