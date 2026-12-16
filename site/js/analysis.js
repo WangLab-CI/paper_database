@@ -42,8 +42,21 @@ export function selectPapers(papers, crit = {}, projectLinks = []) {
 // ------------------------------------------------------------------ enabling technologies
 // Curated lexicon of methods/platforms (biomedical). `re` is case-insensitive; `cs` holds
 // acronyms matched case-sensitively (so "SEM", "palm" or "ont" in prose are not hits).
+// Acronym matching: any capitalisation that has an uppercase letter after the first
+// character (MERFISH, merFISH, MerFISH, seqFISH), so ordinary words capitalised at the
+// start of a sentence ("Comet", "Palm") do not match. Distinctive names that are not
+// English words also match in all-lowercase (merfish, cytof).
+const ANY_CASE = new Set(['merfish', 'merscope', 'cytof', 'cycif', 'tcycif', 'mibi', 'mibi-tof', 'seqfish', 'seqfish+', 'starmap', 'gwas', 'wgs', 'pdx', 'pdxs', 'gemm', 'gemms']);
+export function acronymMatcher(pattern) {
+  const re = new RegExp(pattern, 'gi');
+  return { test: (x) => { re.lastIndex = 0; for (const m of String(x).matchAll(re)) {
+    const w = m[0];
+    if (/[A-Z]/.test(w.slice(1)) || ANY_CASE.has(w.toLowerCase())) return true;
+  } return false; } };
+}
+
 const T = (name, cat, re, cs = null) => {
-  const a = re ? new RegExp(re, 'i') : null, b = cs ? new RegExp(cs) : null;
+  const a = re ? new RegExp(re, 'i') : null, b = cs ? acronymMatcher(cs) : null;
   return { name, category: cat, re: { test: (x) => !!((a && a.test(x)) || (b && b.test(x))) } };
 };
 export const TECH_LEXICON = [
@@ -112,7 +125,8 @@ export function sentences(text, minLen = 20) {
 // extra: [{ name, category, aliases[] }] e.g. lab-tracked products from the Tech tab
 export function findTechnologies(papers, extra = []) {
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const lex = [...TECH_LEXICON, ...extra.map((x) => T(x.name, x.category || 'Lab-tracked products', null,
+  // product names are chosen by the lab, so they match in any capitalisation
+  const lex = [...TECH_LEXICON, ...extra.map((x) => T(x.name, x.category || 'Lab-tracked products',
     [x.name, ...(x.aliases || [])].filter(Boolean).map((a) => `\\b${esc(a)}\\b`).join('|')))];
   const out = [];
   for (const t of lex) {

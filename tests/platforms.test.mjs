@@ -10,7 +10,11 @@ test('distinguishes platforms within spatial transcriptomics', () => {
   assert.deepEqual(names([P('a', 'Sections were profiled on the 10x Visium platform.')]), ['Visium (standard)']);
   assert.deepEqual(names([P('a', 'We used MERFISH to map 500 genes in the mouse cortex.')]), ['MERFISH / MERSCOPE']);
   assert.deepEqual(names([P('a', 'Spatial profiling used CosMx SMI and GeoMx DSP.')]), ['CosMx SMI', 'GeoMx DSP']);
-  assert.deepEqual(names([P('a', 'merfish is mentioned in lowercase prose here.')]), [], 'acronym is case-sensitive');
+  for (const v of ['merFISH', 'MerFISH', 'MERFISH', 'merfish']) assert.deepEqual(names([P('a', `Brain sections were imaged by ${v} across 500 genes.`)]), ['MERFISH / MERSCOPE'], v);
+  assert.deepEqual(names([P('a', 'Comet assays measured DNA damage after treatment.')]), [], 'sentence-initial ordinary word is not the COMET platform');
+  assert.deepEqual(names([P('a', 'DNA damage was measured with the comet assay.')]), []);
+  assert.deepEqual(names([P('a', 'Multiplex imaging used the COMET platform (Lunaphore).')]), ['COMET']);
+  assert.deepEqual(names([P('a', 'Reads came from ont and hifi runs.')]), [], 'lowercase ambiguous acronyms do not match');
 });
 
 test('single-cell and other classes; generic words do not trigger', () => {
@@ -25,6 +29,8 @@ test('lab-tracked product replaces the catalogue entry of the same name', () => 
   const r = findPlatforms([P('a', 'We used Visium HD.')], [{ name: 'Visium HD', vendor: '10x Genomics', category: 'Spatial transcriptomics', aliases: [] }]);
   assert.equal(r.length, 1);
   assert.equal(r[0].vendor, '10x Genomics');
+  assert.equal(r[0].q, '"Visium HD"', 'literature query built from the product name');
+  assert.equal(findPlatforms([P('a', 'we used visium hd here.')], [{ name: 'Visium HD', aliases: [] }]).length, 1, 'products match any capitalisation');
 });
 
 test('comparison with another set: shares, ratio, exclusive use', () => {

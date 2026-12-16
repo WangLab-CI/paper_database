@@ -4,10 +4,10 @@
 //
 // Each entry: name, vendor, cls (matches a class in analysis.js TECH_LEXICON where one
 // exists), re (case-insensitive), cs (case-sensitive acronyms), q (Europe PMC query).
-import { sentences } from './analysis.js';
+import { sentences, acronymMatcher } from './analysis.js';
 
 const P = (name, vendor, cls, re, cs, q) => {
-  const a = re ? new RegExp(re, 'i') : null, b = cs ? new RegExp(cs) : null;
+  const a = re ? new RegExp(re, 'i') : null, b = cs ? acronymMatcher(cs) : null;
   return { name, vendor, cls, q, test: (x) => !!((a && a.test(x)) || (b && b.test(x))) };
 };
 const ST = 'Spatial transcriptomics', SC = 'Single-cell RNA-seq', SP = 'Spatial proteomics / multiplex imaging';
@@ -93,8 +93,8 @@ export const PLATFORMS = [
 // catalogue platform replaces it, so nothing is counted twice.
 export function findPlatforms(papers, products = []) {
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const own = products.map((x) => P(x.name, x.vendor || '', x.category || 'Lab-tracked products', null,
-    [x.name, ...(x.aliases || [])].filter(Boolean).map((a) => `\\b${escRe(a)}\\b`).join('|'),
+  const own = products.map((x) => P(x.name, x.vendor || '', x.category || 'Lab-tracked products',   // any capitalisation
+    [x.name, ...(x.aliases || [])].filter(Boolean).map((a) => `\\b${escRe(a)}\\b`).join('|'), null,
     [x.name, ...(x.aliases || [])].filter(Boolean).map((a) => `"${a.replace(/"/g, '')}"`).join(' OR ')));
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
   const ownNames = new Set(products.map((x) => norm(x.name)));
