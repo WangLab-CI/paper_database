@@ -34,3 +34,83 @@ export async function findOrCreatePaper(rec, extraTags = []) {
   const row = check(await sb.from('papers').insert(p).select('id,title').single());
   return { ...row, existed: false };
 }
+
+// ---------------------------------------------------------------------------
+// One "Add to library" dialog for every place a paper is found (digest, Analyze,
+// Insights, Tech, Trends). Fetches full metadata, completes identifiers, and in the
+// same step applies tags, a project link, a saved field and the reading list.
+// If the paper is already in the library, these are applied to it instead.
+// cand: { title, doi, pmid, authors, journal, year, abstract, url }
+export async function addPaperDialog(cand, { tags = [], onDone = () => {} } = {}) {
+  const { state, allTags } = await import('../db.js');
+  const { tagInputHtml, readTags, formData } = await import('../ui.js');
+  const { RELATIONS, toast, fail, authorsShort } = await import('../util.js');
+  const [projects, fields, tagNames] = await Promise.all([
+    sb.from('projects').select('id,title,status').neq('status', 'archived').order('updated_at', { ascending: false }).then(check),
+    sb.from('fields').select('id,name,paper_ids,excluded_ids').order('name').then(check).catch(() => []),
+    allTags().then((t) => t.map((x) => x.tag)).catch(() => []),
+  ]);
+  const m = modal('Add to library', `<form class="add-dlg">
+    <p><b>${esc(cand.title || '(untitled)')}</b><br><span class="meta">${esc(authorsShort(cand.authors || ''))} ${cand.year || ''}
+      ${cand.journal ? '· <i>' + esc(cand.journal) + '</i>' : ''}${cand.doi ? ' · ' + esc(cand.doi) : ''}</span></p>
+    <label>Tags ${tagInputHtml('tags', tags, tagNames)}</label>
+    <div class="grid-2">
+      <label>Link to project / idea<select name="project"><option value="">—</option>${projects.map((p) => `<option value="${p.id}">${esc(p.title)} (${p.status})</option>`).join('')}</select></label>
+      <label>Relation<select name="relation">${RELATIONS.map((r) => `<option>${r}</option>`).join('')}</select></label>
+    </div>
+    <label class="row"><input type="checkbox" name="direct"> ★ Directly relevant to that project</label>
+    <label>Add to saved field<select name="field"><option value="">—</option>${fields.map((f) => `<option value="${f.id}">${esc(f.name)}</option>`).join('')}</select></label>
+    <label class="row"><input type="checkbox" name="toread"> Put on my reading list (to read)</label>
+    <div class="row end"><button class="primary">Add</button></div></form>`, { wide: true });
+  const form = m.el.querySelector('form');
+  return new Promise((resolve) => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const d = formData(form);
+      const btn = form.querySelector('button.primary');
+      btn.disabled = true; btn.textContent = 'Adding…';
+      try {
+        // 1. full metadata (falls back to what the page already had)
+        let rec = null;
+        try { rec = cand.doi ? await lookup(cand.doi) : cand.pmid ? await lookup(`PMID:${cand.pmid}`) : null; } catch { rec = null; }
+        rec = { ...cand, ...Object.fromEntries(Object.entries(rec || {}).filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length))) };
+        // 2. complete identifiers (PMID / PMC / Europe PMC) when missing
+        if (!rec.pmid || !rec.epmc_id) {
+          try {
+            const { resolveIds, fillIds } = await import('../idresolve.js');
+            const [f] = await resolveIds([rec], { pace: 0, retry: { tries: 2, baseDelay: 800 } });
+            Object.assign(rec, fillIds(rec, f));
+          } catch { /* optional */ }
+        }
+        // 3. find or create, then merge tags into an existing paper
+        const want = readTags(form);
+        const paper = await findOrCreatePaper(rec, want);
+        if (paper.existed && want.length) {
+          const { data } = await sb.from('papers').select('tags').eq('id', paper.id).single();
+          const merged = [...new Set([...(data?.tags || []), ...want])];
+          if (merged.length !== (data?.tags || []).length) check(await sb.from('papers').update({ tags: merged }).eq('id', paper.id));
+        }
+        // 4. project, field, reading list
+        if (d.project) {
+          check(await sb.from('project_papers').upsert({ project_id: d.project, paper_id: paper.id, relation: d.relation, direct: !!d.direct },
+            { onConflict: 'project_id,paper_id' }));
+        }
+        if (d.field) {
+          const f = fields.find((x) => x.id === d.field);
+          check(await sb.from('fields').update({ paper_ids: [...new Set([...(f.paper_ids || []), paper.id])],
+            excluded_ids: (f.excluded_ids || []).filter((x) => x !== paper.id) }).eq('id', f.id));
+        }
+        if (d.toread) {
+          check(await sb.from('paper_notes').upsert({ paper_id: paper.id, user_id: state.user.id, reading_status: 'to_read' }, { onConflict: 'paper_id,user_id' }));
+        }
+        m.close();
+        const what = [d.project && 'linked to the project', d.field && 'added to the field', d.toread && 'on your reading list'].filter(Boolean);
+        toast(`${paper.existed ? 'Already in the library' : 'Added to the library'}${what.length ? '; ' + what.join(', ') : ''}`, 'ok', 5000);
+        onDone(paper); resolve(paper);
+      } catch (err) { fail(err, 'Add'); btn.disabled = false; btn.textContent = 'Add'; }
+    };
+  });
+}
+
+// Replace an "Add" button with a link to the paper once added.
+export const addedLink = (btn, paper) => { btn.outerHTML = `<a class="button small" href="#/paper/${paper.id}">${paper.existed ? 'In library' : '✓ Added'} →</a>`; };

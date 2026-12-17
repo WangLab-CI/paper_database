@@ -6,6 +6,7 @@ import { heatmap, tableView } from './insights.js';
 import { TECH_QUERIES, trendFilter, searchFilter, makeClient, shares, trend, yearRange, platformsOf } from '../fieldtrends.js';
 import { findTechnologies, selectPapers } from '../analysis.js';
 import { shortOa } from '../links.js';
+import { addPaperDialog, addedLink } from './addbylink.js';
 
 const regionName = (() => { try { const d = new Intl.DisplayNames(['en'], { type: 'region' }); return (c) => { try { return d.of(String(c).toUpperCase()); } catch { return c; } }; } catch { return (c) => c; } })();
 const TREND = { rising: ['new', '▲ rising'], new: ['new', '★ new'], declining: ['rep', '▼ declining'], stable: ['ex', 'stable'] };
@@ -219,7 +220,15 @@ async function landmarks(el, oa, q, from, to) {
   const res = await Promise.all(bins.map(([a, b]) => oa.top(trendFilter({ keywords: q, from: a, to: b }), 3)));
   el.innerHTML = `<h2>Landmark papers</h2>
     <p class="muted small">The three most-cited works in the field in each period. Older papers have had longer to collect citations, so compare within a period.</p>
-    ${bins.map(([a, b], i) => `<h3>${a}–${b}</h3><ul class="list small">${res[i].map((w) => `<li><a target="_blank" rel="noopener" href="${esc(w.doi || 'https://openalex.org/' + shortOa(w.id))}">${esc(w.display_name)}</a>
+    ${bins.map(([a, b], i) => `<h3>${a}–${b}</h3><ul class="list small">${res[i].map((w, k) => `<li class="row between"><span><a target="_blank" rel="noopener" href="${esc(w.doi || 'https://openalex.org/' + shortOa(w.id))}">${esc(w.display_name)}</a>
       <div class="meta">${esc((w.authorships || []).slice(0, 3).map((x) => x.author?.display_name).join(', '))}${(w.authorships || []).length > 3 ? ' et al.' : ''} · ${w.publication_year}
-        · <i>${esc(w.primary_location?.source?.display_name || '')}</i> · ${w.cited_by_count.toLocaleString()} citations</div></li>`).join('') || '<li class="muted">None</li>'}</ul>`).join('')}`;
+        · <i>${esc(w.primary_location?.source?.display_name || '')}</i> · ${w.cited_by_count.toLocaleString()} citations</div></span>
+      <button class="small" data-land="${i}:${k}">Add</button></li>`).join('') || '<li class="muted">None</li>'}</ul>`).join('')}`;
+  el.querySelectorAll('[data-land]').forEach((btn) => (btn.onclick = () => {
+    const [i, k] = btn.dataset.land.split(':').map(Number), w = res[i][k];
+    addPaperDialog({ title: w.display_name, year: w.publication_year, journal: w.primary_location?.source?.display_name,
+      doi: w.doi ? String(w.doi).replace(/^https?:\/\/doi\.org\//i, '').toLowerCase() : null,
+      authors: (w.authorships || []).map((x) => x.author?.display_name).filter(Boolean).map((n) => { const p = n.split(/\s+/); return p.length > 1 ? `${p.pop()}, ${p.join(' ')}` : n; }).join('; ') },
+    { tags: ['landmark'], onDone: (paper) => addedLink(btn, paper) });
+  }));
 }

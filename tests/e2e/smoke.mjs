@@ -106,7 +106,11 @@ await page.route('https://api.crossref.org/**', (route) => {
   let body;
   if (u.includes('alternative-id:S0092867424001234')) body = { message: { items: [{ DOI: '10.1016/j.cell.2024.01.012' }] } };
   else if (u.includes('query.bibliographic=')) body = { message: { items: [crWork('10.1093/nar/gkad999')] } };
-  else { const doi = Object.keys(CR).find((d) => u.toLowerCase().includes(d)); body = doi ? { message: crWork(doi) } : null; }
+  else {
+    const doi = Object.keys(CR).find((d) => u.toLowerCase().includes(d));
+    const any = (u.match(/\/works\/(10\.[^?&]+)/) || [])[1];   // any other DOI: a generic record (no lookups beyond the fakes)
+    body = doi ? { message: crWork(doi) } : any ? { message: { DOI: any, title: ['Work ' + any], author: [], 'container-title': ['J'], issued: { 'date-parts': [[2020]] }, type: 'journal-article' } } : null;
+  }
   route.fulfill({ status: body ? 200 : 404, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body || {}) });
 });
 // Fake NCBI E-utilities (GEO) and ClinicalTrials.gov
@@ -410,7 +414,8 @@ try {
   await page.click('#ev-updates summary');
   await page.waitForSelector('#ev-updates ins:has-text("supports FFPE")');
   await page.click('#ev-papers li:has-text("colorectal") .ev-add');
-  await page.waitForSelector('#ev-papers li:has-text("colorectal") .ev-add:has-text("Added")', { timeout: 40000 });
+  await page.click('.modal .add-dlg button.primary');
+  await page.waitForSelector('#ev-papers li:has-text("colorectal") a:has-text("Added")', { timeout: 40000 });
   ok('technical updates, lab note, add paper to library');
   await shot('tech');
 
@@ -597,6 +602,7 @@ try {
   await page.click('[data-tab=milestones]');
   await page.waitForSelector('#atab h3:has-text("Literature milestones not in your library")');
   await page.click('#atab li:has-text("Xenium maps immune niches") [data-badd]');
+  await page.click('.modal .add-dlg button.primary');
   await page.waitForSelector('#atab li:has-text("Xenium maps immune niches") a:has-text("Added")');
   await page.click('[data-tab=people]');
   await page.waitForSelector('#atab tr:has-text("Lee Leader") .pill:has-text("not in your papers")');
@@ -633,9 +639,23 @@ try {
   await page.selectOption('#dg-filter [name=kind]', '');
   await page.waitForFunction(() => document.querySelectorAll('.digest-list > li').length === 3);
   await page.click('.digest-list li:has-text("Chromatin tracing") .dg-add');
+  await page.waitForSelector('.modal .add-dlg');
+  if (!(await page.inputValue('.modal [name=tags]')).includes('digest')) throw new Error('default tag missing');
+  await page.selectOption('.modal [name=project]', { label: 'Organoid TP53 screen (idea)' });
+  await page.selectOption('.modal [name=relation]', 'method');
+  await page.check('.modal [name=direct]');
+  await page.selectOption('.modal [name=field]', { label: 'Spatial tumour ecology' });
+  await page.check('.modal [name=toread]');
+  await shot('add-dialog');
+  await page.click('.modal .add-dlg button.primary');
   await page.waitForSelector('.digest-list li:has-text("Chromatin tracing") a:has-text("Added")');
-  if (!(await page.evaluate(() => window.__MOCK_DB__.papers.some((p) => p.doi === '10.1016/j.cell.2024.01.012' && p.tags.includes('digest')))))
-    throw new Error('digest paper not added with tag');
+  const added = await page.evaluate(() => {
+    const D = window.__MOCK_DB__, p = D.papers.find((x) => x.doi === '10.1016/j.cell.2024.01.012');
+    return p && { tags: p.tags, link: D.project_papers.find((l) => l.paper_id === p.id), field: D.fields.find((f) => f.name === 'Spatial tumour ecology')?.paper_ids.includes(p.id),
+      note: D.paper_notes.find((n) => n.paper_id === p.id)?.reading_status };
+  });
+  if (!added || !added.tags.includes('digest') || added.link?.relation !== 'method' || !added.link?.direct || !added.field || added.note !== 'to_read')
+    throw new Error('add dialog did not apply everything: ' + JSON.stringify(added));
   await shot('digest');
   await go('#/');
   await page.waitForSelector('#digest-card li:has-text("Tumour niches mapped")');
@@ -657,6 +677,9 @@ try {
   await page.waitForSelector('#tr-geo tr:has-text("United Kingdom")');
   await page.waitForSelector('#tr-venues tr:has-text("Nature Communications")');
   await page.waitForSelector('#tr-land li:has-text("A landmark spatial paper")');
+  await page.click('#tr-land li:has-text("A landmark spatial paper") [data-land]');
+  await page.click('.modal .add-dlg button.primary');
+  await page.waitForSelector('#tr-land li:has-text("A landmark spatial paper") a:has-text("Added")');
   await page.waitForSelector('#tr-overview p:has-text("Your library has")');
   await page.locator('#tr-tech').scrollIntoViewIfNeeded();
   await shot('trends');
@@ -699,7 +722,8 @@ try {
   await page.click('#m-cite-go');
   await page.waitForSelector('#m-citing li:has-text("New work citing both")');
   await page.click('#m-cited li >> nth=0 >> button');
-  await page.waitForSelector('#m-cited li >> nth=0 >> button:has-text("Added")');
+  await page.click('.modal .add-dlg button.primary');
+  await page.waitForSelector('#m-cited li >> nth=0 >> a:has-text("Added")');
   ok('insights: foundational / emerging / suggested works; add to library');
   await shot('insights-missing');
 

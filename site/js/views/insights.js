@@ -7,6 +7,7 @@ import {
   labelsOf, topicYearMatrix, groupTopicMatrix, collaborationGroups, frequentlyCited, frequentlyRelated, rankCiting, topicIdOf,
 } from '../insights-data.js';
 import { shortOa } from '../links.js';
+import { addPaperDialog, addedLink } from './addbylink.js';
 
 const OA = 'https://api.openalex.org/works';
 const TABS = [['trends', 'Topic trends'], ['geo', 'Countries & institutes'], ['groups', 'Collaborative groups'], ['missing', 'Missing works']];
@@ -405,22 +406,11 @@ async function renderCandidates(box, cands, verb, unit, inLib, haveMeta = false)
       </div>
       <button class="small" data-add="${i}">Add</button>
     </li>`).join('')}</ol>`;
-  box.querySelectorAll('[data-add]').forEach((b) => (b.onclick = async () => {
+  box.querySelectorAll('[data-add]').forEach((b) => (b.onclick = () => {
     const w = works[+b.dataset.add];
-    b.disabled = true;
-    try {
-      const p = cleanPaper({
-        title: w.title, year: w.year, journal: w.venue, doi: w.doi, url: w.doi ? `https://doi.org/${w.doi}` : `https://openalex.org/${w.id}`,
-        authors: w.authors.map((n) => { const parts = n.trim().split(/\s+/); return parts.length > 1 ? `${parts.pop()}, ${parts.join(' ')}` : n; }).join('; '),
-        tags: ['suggested'],
-      });
-      const ex = await findExisting(p);
-      if (ex) { b.textContent = 'In library'; return; }
-      check(await sb.from('papers').insert({ ...p, openalex_id: w.id }));
-      inLib.add(w.id);
-      b.textContent = '✓ Added';
-      toast('Added. Tagged “suggested”; run Build links to fetch its references.', 'ok', 5000);
-    } catch (err) { fail(err, 'Add'); b.disabled = false; }
+    addPaperDialog({ title: w.title, year: w.year, journal: w.venue, doi: w.doi, url: w.doi ? `https://doi.org/${w.doi}` : `https://openalex.org/${w.id}`,
+      authors: w.authors.map((n) => { const parts = n.trim().split(/\s+/); return parts.length > 1 ? `${parts.pop()}, ${parts.join(' ')}` : n; }).join('; ') },
+    { tags: ['suggested'], onDone: (paper) => { inLib.add(w.id); addedLink(b, paper); } });
   }));
 }
 

@@ -4,7 +4,7 @@
 import { sb, state, check, personName, cleanPaper, findExisting, allTags } from '../db.js';
 import { esc, md, fmtDate, toast, fail, parseTags, tagChips } from '../util.js';
 import { modal, confirmDialog, tagInputHtml, readTags, formData } from '../ui.js';
-import { lookup } from '../metadata.js';
+import { addPaperDialog, addedLink } from './addbylink.js';
 import { buildQuery, epmcUrl, epmcToEvent } from '../products-lib.js';
 
 const CATEGORIES = ['Spatial transcriptomics', 'Spatial proteomics', 'Single-cell sequencing', 'Sequencing platform', 'Imaging / microscopy',
@@ -189,20 +189,12 @@ function eventList(events, { products = null, showProduct = false, lastSeen = nu
 function bindEventActions(root, events, products, reload = null) {
   root.querySelectorAll('li[data-ev]').forEach((li) => {
     const e = events[+li.dataset.ev];
-    li.querySelector('.ev-add')?.addEventListener('click', async (ev) => {
-      const b = ev.target; b.disabled = true; b.textContent = 'Adding…';
-      try {
-        const pl = e.payload || {};
-        let rec;
-        try { rec = await lookup(pl.doi || `PMID:${pl.pmid}`); } catch { rec = { title: e.title, doi: pl.doi, pmid: pl.pmid, journal: pl.journal, year: pl.year, authors: (pl.authors || '').replace(/\.$/, '').split(', ').join('; ') }; }
-        const pname = products.get(e.product_id)?.name;
-        const paper = cleanPaper({ ...rec, tags: [...new Set([...(rec.tags || []), ...(pname ? [pname.toLowerCase()] : [])])] });
-        const ex = await findExisting(paper);
-        if (ex) { b.textContent = 'In library'; b.onclick = () => (location.hash = `#/paper/${ex.id}`); b.disabled = false; return; }
-        const row = check(await sb.from('papers').insert(paper).select('id').single());
-        b.textContent = '✓ Added'; toast('Added to library', 'ok');
-        b.onclick = () => (location.hash = `#/paper/${row.id}`); b.disabled = false;
-      } catch (err) { fail(err, 'Add'); b.disabled = false; b.textContent = 'Add to library'; }
+    li.querySelector('.ev-add')?.addEventListener('click', (ev) => {
+      const b = ev.target, pl = e.payload || {};
+      const pname = products.get(e.product_id)?.name;
+      addPaperDialog({ title: e.title, doi: pl.doi, pmid: pl.pmid, journal: pl.journal, year: pl.year, url: e.url,
+        authors: (pl.authors || '').replace(/\.$/, '').split(', ').join('; ') },
+      { tags: pname ? [pname.toLowerCase()] : [], onDone: (paper) => addedLink(b, paper) });
     });
     li.querySelector('.ev-del')?.addEventListener('click', async () => {
       try { check(await sb.from('product_events').delete().eq('id', e.id)); reload ? reload() : li.remove(); } catch (err) { fail(err); }

@@ -13,8 +13,7 @@ import { labelsOf } from '../insights-data.js';
 import { shortOa } from '../links.js';
 import { minedAccessions, accessionLink } from '../idresolve.js';
 import { fetchBaseline, baselineFilter, libraryIndex, compareShares } from '../baseline.js';
-import { lookup } from '../metadata.js';
-import { findOrCreatePaper } from './addbylink.js';
+import { addPaperDialog, addedLink } from './addbylink.js';
 
 const TABS = [
   ['Learn the field', [['papers', 'Papers'], ['tech', 'Enabling technologies'], ['questions', 'Open questions'], ['milestones', 'Milestones'], ['people', 'People & labs'], ['glossary', 'Glossary']]],
@@ -860,16 +859,8 @@ function bindBaselineBar(root, set, tab) {
   };
 }
 
-async function addFromBaseline(btn, p) {
-  btn.disabled = true; btn.textContent = 'Adding…';
-  try {
-    let rec;
-    try { rec = p.doi ? await lookup(p.doi) : null; } catch { rec = null; }
-    rec = rec || { title: p.title, doi: p.doi, pmid: p.pmid, authors: p.authors, journal: p.journal, year: p.year, abstract: p.abstract };
-    const r = await findOrCreatePaper({ ...rec, abstract: rec.abstract || p.abstract }, ['from-literature']);
-    btn.outerHTML = `<a class="button small" href="#/paper/${r.id}">${r.existed ? 'In library' : '✓ Added'} →</a>`;
-  } catch (err) { fail(err, 'Add'); btn.disabled = false; btn.textContent = 'Add'; }
-}
+const addFromBaseline = (btn, p) => addPaperDialog({ title: p.title, doi: p.doi, pmid: p.pmid, authors: p.authors, journal: p.journal, year: p.year, abstract: p.abstract },
+  { tags: ['from-literature', ...(field ? [field.name.toLowerCase()] : [])], onDone: (paper) => addedLink(btn, paper) });
 const bindAdds = (el, list) => el.querySelectorAll('[data-badd]').forEach((b) => (b.onclick = () => addFromBaseline(b, list[+b.dataset.badd])));
 
 function biasOverview(set, b) {

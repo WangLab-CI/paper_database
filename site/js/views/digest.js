@@ -3,8 +3,7 @@
 import { sb, check, fetchAll } from '../db.js';
 import { esc, toast, fail, fmtDate } from '../util.js';
 import { keywordMatcher } from '../analysis.js';
-import { lookup } from '../metadata.js';
-import { findOrCreatePaper } from './addbylink.js';
+import { addPaperDialog, addedLink } from './addbylink.js';
 
 const SEEN = 'portal:digestSeen';
 const getSeen = () => { try { return localStorage.getItem(SEEN) || ''; } catch { return ''; } };
@@ -81,7 +80,7 @@ export async function digestView(root, { params }) {
           ${it.summary ? `<p class="dg-summary">${esc(it.summary)}</p>` : ''}
           ${it.why_relevant ? `<p class="small"><b>Why it matters to us:</b> ${esc(it.why_relevant)}</p>` : ''}
           <div class="row wrap">
-            ${lid ? `<a class="button small" href="#/paper/${lid}">In library →</a>` : (it.doi || it.pmid) ? '<button class="small dg-add">Add to library</button>' : ''}
+            ${lid ? `<a class="button small" href="#/paper/${lid}">In library →</a>` : '<button class="small dg-add">Add to library</button>'}
             ${it.abstract ? `<details><summary class="small">Abstract</summary><p class="small">${esc(it.abstract)}</p></details>` : ''}
           </div>
         </div></li>`;
@@ -94,18 +93,11 @@ export async function digestView(root, { params }) {
   const apply = () => { const v = Object.fromEntries(new FormData(form)); location.hash = qs({ ...v, min: +v.min || 0 }); };
   form.querySelectorAll('select').forEach((s) => (s.onchange = apply));
   form.q.onchange = apply;
-  root.querySelectorAll('.dg-add').forEach((b) => (b.onclick = async () => {
+  root.querySelectorAll('.dg-add').forEach((b) => (b.onclick = () => {
     const it = items.find((x) => x.id === b.closest('li').dataset.id);
-    b.disabled = true; b.textContent = 'Adding…';
-    try {
-      let rec;
-      try { rec = await lookup(it.doi || `PMID:${it.pmid}`); }
-      catch { rec = { title: it.title, doi: it.doi, pmid: it.pmid, journal: it.venue, year: it.pub_date ? +it.pub_date.slice(0, 4) : null, abstract: it.abstract, url: it.url,
-        authors: (it.authors || '').split(', ').map((n) => { const p = n.trim().split(/\s+/); return p.length > 1 ? `${p.pop()}, ${p.join(' ')}` : n; }).join('; ') }; }
-      const paper = await findOrCreatePaper({ ...rec, abstract: rec.abstract || it.abstract }, ['digest']);
-      b.outerHTML = `<a class="button small" href="#/paper/${paper.id}">${paper.existed ? 'In library' : '✓ Added'} →</a>`;
-      toast(paper.existed ? 'Already in the library' : 'Added to the library (tagged “digest”)', 'ok');
-    } catch (err) { fail(err, 'Add'); b.disabled = false; b.textContent = 'Add to library'; }
+    addPaperDialog({ title: it.title, doi: it.doi, pmid: it.pmid, journal: it.venue, year: it.pub_date ? +it.pub_date.slice(0, 4) : null, abstract: it.abstract, url: it.url,
+      authors: (it.authors || '').split(', ').map((n) => { const p = n.trim().split(/\s+/); return p.length > 1 ? `${p.pop()}, ${p.join(' ')}` : n; }).join('; ') },
+    { tags: ['digest', ...(it.topics || []).filter((t) => t !== 'other').slice(0, 2)], onDone: (paper) => addedLink(b, paper) });
   }));
 }
 
