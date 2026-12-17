@@ -10,6 +10,7 @@ import { adminView, meView } from './views/admin.js';
 import { insightsView } from './views/insights.js';
 import { analyzeView } from './views/analyze.js';
 import { digestView } from './views/digest.js';
+import { trendsView } from './views/trends.js';
 import { productsView, productView } from './views/products.js';
 import { accessView } from './views/access.js';
 
@@ -39,6 +40,7 @@ const routes = [
   [/^\/insights$/, insightsView, 'insights'],
   [/^\/analyze$/, analyzeView, 'analyze'],
   [/^\/digest$/, digestView, 'digest'],
+  [/^\/trends$/, trendsView, 'trends'],
   [/^\/tech$/, productsView, 'tech'],
   [/^\/tech\/([\w-]+)$/, productView, 'tech'],
   [/^\/import$/, importView, 'import'],

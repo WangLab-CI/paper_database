@@ -67,7 +67,7 @@ export async function insightsView(root, { params }) {
 }
 
 // ================================================================ tooltip
-function tip(html, ev) {
+export function tip(html, ev) {
   const t = document.getElementById('viz-tip');
   if (!t) return;
   if (!html) { t.hidden = true; return; }
@@ -92,7 +92,7 @@ function bindControls(el, tab, params) {
 
 // ================================================================ heatmap
 // Sequential single-hue (blue) ramp, 7 steps; 0 renders as an empty cell.
-function heatmap({ rows, cols, values, rowLabel = (r) => r.label, colLabel = (c) => c.label, fmt = (v) => v, tipFn, onRow, colEvery = 1 }) {
+export function heatmap({ rows, cols, values, rowLabel = (r) => r.label, colLabel = (c) => c.label, fmt = (v) => v, tipFn, onRow, colEvery = 1 }) {
   const max = Math.max(0, ...values.flat());
   const step = (v) => (v <= 0 || !max ? 0 : Math.min(7, 1 + Math.floor((v / max) * 6.999)));
   const RMAX = 52, CMAX = 34;   // label truncation (full text in hover title)
@@ -132,7 +132,7 @@ const trunc = (s, n) => {
 
 const filterBox = (q) => `<label>Only labels containing<input name="q" value="${esc(q)}" placeholder="e.g. parp, brca, telomer" style="width:220px"></label>`;
 
-function tableView(headers, rows) {
+export function tableView(headers, rows) {
   return `<details class="tableview"><summary class="small">Table view</summary><div class="hm-wrap"><table class="tbl">
     <thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead>
     <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`;

@@ -63,7 +63,8 @@ function renderPage(root, tab) {
       <aside class="card analyze-side">
         ${field ? `<h2>${esc(field.name)}</h2>${field.description ? `<div class="md small">${md(field.description)}</div>` : ''}
           <p class="meta">Saved by ${esc(personName(field.created_by))} · updated ${fmtDate(field.updated_at)}</p>
-          ${field.keywords ? `<p class="small"><a href="#/digest?field=${field.id}">New papers in the weekly digest for this field →</a></p>` : ''}` : '<h2>Selection</h2>'}
+          ${field.keywords ? `<p class="small"><a href="#/digest?field=${field.id}">New papers in the weekly digest for this field →</a><br>
+            <a href="#/trends?field=${field.id}&q=${encodeURIComponent(field.keywords)}">Trends of this field in all published literature →</a></p>` : ''}` : '<h2>Selection</h2>'}
         <details class="sugg-box" ${field || crit.keywords || crit.tags.length || crit.project_ids.length || crit.paper_ids.length ? '' : 'open'}>
           <summary><b>Suggested fields</b> <small class="muted">from your library (${suggestions.length})</small></summary>
         <p class="muted small">${suggestions[0]?.method === 'network'

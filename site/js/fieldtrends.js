@@ -1,0 +1,115 @@
+// Field trends from ALL indexed literature (OpenAlex counts; nothing is sampled or
+// downloaded). Each number is a count of works whose title or abstract matches the
+// field definition, optionally AND a technique / topic / country.
+// Pure helpers are tested in tests/fieldtrends.test.mjs.
+import { fieldTermsToQuery, PLATFORMS } from './platforms.js';
+import { fetchJson } from './idresolve.js';
+
+const OA = 'https://api.openalex.org/works';
+
+// Literature queries for each technique class (title + abstract search; quoted phrases, OR).
+export const TECH_QUERIES = {
+  'Single-cell RNA-seq': '"single-cell RNA-seq" OR "single-cell RNA sequencing" OR "scRNA-seq" OR "single-nucleus RNA-seq" OR "snRNA-seq" OR "single-cell transcriptomics"',
+  'Single-cell ATAC-seq': '"scATAC-seq" OR "single-cell ATAC" OR "single-cell chromatin accessibility"',
+  'Single-cell multiome / CITE-seq': '"CITE-seq" OR "single-cell multiome" OR "single-cell multi-omics" OR "single-cell multiomics"',
+  'Spatial transcriptomics': '"spatial transcriptomics" OR "spatially resolved transcriptomics" OR "Visium" OR "Xenium" OR "MERFISH" OR "CosMx" OR "Slide-seq" OR "Stereo-seq" OR "seqFISH"',
+  'Spatial proteomics / multiplex imaging': '"imaging mass cytometry" OR "CODEX" OR "PhenoCycler" OR "multiplexed ion beam imaging" OR "CyCIF" OR "multiplex immunofluorescence" OR "spatial proteomics"',
+  'Lineage tracing / barcoding': '"lineage tracing" OR "lineage barcoding" OR "cellular barcoding" OR "clonal barcoding"',
+  'Whole-genome sequencing': '"whole-genome sequencing" OR "whole genome sequencing"',
+  'Whole-exome / targeted sequencing': '"whole-exome sequencing" OR "exome sequencing" OR "targeted sequencing" OR "targeted panel sequencing"',
+  'Long-read sequencing': '"long-read sequencing" OR "long-read" OR "nanopore sequencing" OR "PacBio" OR "Oxford Nanopore"',
+  'Bulk RNA-seq': '"RNA-seq" OR "RNA sequencing" OR "transcriptome sequencing"',
+  'ChIP-seq / CUT&RUN / CUT&Tag': '"ChIP-seq" OR "CUT&RUN" OR "CUT&Tag" OR "chromatin immunoprecipitation sequencing"',
+  'ATAC-seq': '"ATAC-seq" OR "chromatin accessibility"',
+  'DNA methylation profiling': '"DNA methylation" OR "bisulfite sequencing" OR "methylome" OR "methylation array"',
+  'Hi-C / 3D genome': '"Hi-C" OR "Micro-C" OR "chromosome conformation capture" OR "3D genome" OR "HiChIP"',
+  'Ribosome profiling': '"ribosome profiling" OR "Ribo-seq"',
+  'Liquid biopsy / cfDNA': '"liquid biopsy" OR "cell-free DNA" OR "cfDNA" OR "ctDNA" OR "circulating tumor DNA" OR "circulating tumour DNA"',
+  'CRISPR knockout screens': '"CRISPR screen" OR "CRISPR screens" OR "CRISPR knockout screen" OR "genome-wide CRISPR"',
+  'CRISPRi / CRISPRa': '"CRISPRi" OR "CRISPRa" OR "CRISPR interference" OR "CRISPR activation"',
+  'Base / prime editing': '"base editing" OR "base editor" OR "prime editing" OR "prime editor"',
+  'Perturb-seq': '"Perturb-seq" OR "CROP-seq" OR "single-cell CRISPR screen"',
+  'CRISPR-Cas9 editing': '"CRISPR" OR "Cas9"',
+  'RNAi / shRNA': '"shRNA" OR "siRNA" OR "RNA interference" OR "RNAi"',
+  'Mass-spectrometry proteomics': '"mass spectrometry" OR "proteomics" OR "proteome" OR "phosphoproteomics"',
+  'Proximity labelling': '"proximity labeling" OR "proximity labelling" OR "BioID" OR "TurboID" OR "APEX2"',
+  'Metabolomics': '"metabolomics" OR "metabolomic" OR "isotope tracing" OR "metabolic flux"',
+  'Cryo-EM / structural biology': '"cryo-EM" OR "cryo-electron microscopy" OR "crystal structure" OR "cryo-electron tomography"',
+  'AlphaFold / structure prediction': '"AlphaFold" OR "RoseTTAFold" OR "protein structure prediction"',
+  'Live-cell imaging': '"live-cell imaging" OR "live cell imaging" OR "time-lapse imaging" OR "intravital imaging"',
+  'Super-resolution microscopy': '"super-resolution microscopy" OR "super-resolution" OR "STORM" OR "STED" OR "expansion microscopy"',
+  'Light-sheet / 3D imaging': '"light-sheet" OR "light sheet microscopy" OR "tissue clearing"',
+  'Electron microscopy': '"electron microscopy" OR "electron tomography" OR "volume EM"',
+  'Digital pathology': '"digital pathology" OR "whole-slide image" OR "whole slide images" OR "computational pathology"',
+  'Organoids': '"organoid" OR "organoids"',
+  'Patient-derived xenografts': '"patient-derived xenograft" OR "patient-derived xenografts" OR "PDX model"',
+  'Genetically engineered mouse models': '"genetically engineered mouse" OR "GEMM" OR "transgenic mice" OR "knockout mice"',
+  'Zebrafish': '"zebrafish"',
+  'iPSC-derived models': '"induced pluripotent stem cell" OR "iPSC" OR "iPSCs"',
+  'Organ-on-chip / microfluidics': '"organ-on-chip" OR "organ-on-a-chip" OR "microfluidic"',
+  'Flow / mass cytometry': '"flow cytometry" OR "mass cytometry" OR "CyTOF"',
+  'TCR / BCR repertoire sequencing': '"TCR sequencing" OR "BCR sequencing" OR "immune repertoire" OR "TCR repertoire"',
+  'Deep learning / AI': '"deep learning" OR "machine learning" OR "neural network" OR "foundation model" OR "large language model"',
+  'Mendelian randomization / GWAS': '"Mendelian randomization" OR "Mendelian randomisation" OR "GWAS" OR "genome-wide association"',
+  'Phylogenetic / evolutionary inference': '"phylogenetic" OR "clonal evolution" OR "evolutionary trajectory"',
+  'Mathematical modelling': '"mathematical model" OR "mathematical modeling" OR "mathematical modelling" OR "agent-based model"',
+};
+
+// OpenAlex filter for the field. Repeating title_and_abstract.search ANDs it with `extra`.
+export function trendFilter({ keywords = '', topicIds = [], from, to, extra = [] } = {}) {
+  const f = [];
+  const q = fieldTermsToQuery(keywords);
+  if (q) f.push(`title_and_abstract.search:${q}`);
+  if (topicIds.length) f.push(`topics.id:${topicIds.join('|')}`);
+  if (!f.length) return null;
+  if (from) f.push(`from_publication_date:${from}-01-01`);
+  if (to) f.push(`to_publication_date:${to}-12-31`);
+  f.push('type:article|review|preprint', ...extra);
+  return f.join(',');
+}
+// OpenAlex rejects commas inside a filter value; our queries never contain one, but be safe.
+export const searchFilter = (q) => `title_and_abstract.search:(${String(q).replace(/,/g, ' ')})`;
+
+export function makeClient({ fetchFn = fetch, concurrency = 4, pace = 150 } = {}) {
+  let active = 0;
+  const queue = [];
+  const run = () => {
+    if (active >= concurrency || !queue.length) return;
+    active++;
+    const { url, resolve, reject } = queue.shift();
+    fetchJson(url, fetchFn, { tries: 4, baseDelay: 1200 }).then(resolve, reject)
+      .finally(() => setTimeout(() => { active--; run(); }, pace));
+  };
+  const get = (url) => new Promise((resolve, reject) => { queue.push({ url, resolve, reject }); run(); });
+  const groupBy = async (filter, key, perPage = 200) => {
+    const j = await get(`${OA}?filter=${encodeURIComponent(filter)}&group_by=${key}&per_page=${perPage}`);
+    return (j.group_by || []).map((g) => ({ key: g.key, name: g.key_display_name, count: g.count }));
+  };
+  const years = async (filter) => new Map((await groupBy(filter, 'publication_year')).map((g) => [+g.key, g.count]));
+  const count = async (filter) => (await get(`${OA}?filter=${encodeURIComponent(filter)}&per-page=1&select=id`)).meta?.count ?? 0;
+  const top = async (filter, n = 3) => (await get(`${OA}?filter=${encodeURIComponent(filter)}&sort=cited_by_count:desc&per-page=${n}&select=id,doi,display_name,publication_year,cited_by_count,authorships,primary_location`)).results || [];
+  return { get, groupBy, years, count, top };
+}
+
+// ---------------------------------------------------------------- pure metrics
+export const yearRange = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+// share of the field each year (counts ÷ field counts), ignoring years with no field papers
+export function shares(counts, fieldCounts, years) {
+  return years.map((y) => (fieldCounts.get(y) ? (counts.get(y) || 0) / fieldCounts.get(y) : null));
+}
+
+// Trend over complete years: mean share in the last `k` vs the first `k` years.
+export function trend(shareSeries, years, { k = 3, lastComplete = new Date().getFullYear() - 1 } = {}) {
+  const pts = years.map((y, i) => [y, shareSeries[i]]).filter(([y, v]) => v != null && y <= lastComplete);
+  if (pts.length < 2 * k) return { label: 'too few years', ratio: null };
+  const mean = (a) => a.reduce((s, [, v]) => s + v, 0) / a.length;
+  const early = mean(pts.slice(0, k)), late = mean(pts.slice(-k));
+  if (!early && !late) return { label: 'absent', ratio: null, early, late };
+  if (!early) return { label: 'new', ratio: null, early, late };
+  const ratio = late / early;
+  return { label: ratio >= 1.5 ? 'rising' : ratio <= 0.67 ? 'declining' : 'stable', ratio, early, late };
+}
+
+// Platforms of one class, with their literature queries.
+export const platformsOf = (cls) => PLATFORMS.filter((p) => p.cls === cls).map((p) => ({ name: p.name, vendor: p.vendor, q: p.q }));

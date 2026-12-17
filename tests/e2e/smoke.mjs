@@ -74,7 +74,18 @@ await page.route('https://api.openalex.org/**', (route) => {
       W(4, 'Lineage tracing in niches', 'Lineage tracing shows niche origin. Further studies are needed.', 40, 2023, ['A78', 'Kim Other']),
       W(5, 'Spatial atlas of PDAC', 'Already in the library.', 50, 2024, ['APS', 'Sam Spatial'], { doi: 'https://doi.org/10.1000/b' }),
     ] };
-  } else if (u.includes('group_by=authorships.author.id')) body = { group_by: [{ key: 'https://openalex.org/APS', key_display_name: 'Sam Spatial', count: 41 }, { key: 'https://openalex.org/A77', key_display_name: 'Lee Leader', count: 55 }] };
+  } else if (u.includes('title_and_abstract.search') && u.includes('group_by=publication_year')) {   // field trends
+    const ys = Array.from({ length: 15 }, (_, i) => 2012 + i);
+    const n = (y) => (u.includes('MERFISH') ? (y - 2011) * 3 : u.includes('"RNAi"') ? (2027 - y) * 2 : u.includes('primary_topic.id:T') ? 40 : 100);
+    body = { group_by: ys.map((y) => ({ key: String(y), count: n(y) })) };
+  } else if (!u.includes('title_and_abstract') && u.includes('group_by=publication_year') && u.includes('from_publication_date') && !u.includes('primary_topic')) {
+    body = { group_by: Array.from({ length: 15 }, (_, i) => ({ key: String(2012 + i), count: 1e6 })) };   // all literature
+  } else if (u.includes('group_by=primary_topic.id')) body = { group_by: [{ key: 'https://openalex.org/T200', key_display_name: 'Spatial tumour ecology', count: 600 }] };
+  else if (u.includes('group_by=authorships.countries')) body = { group_by: [{ key: 'https://openalex.org/countries/GB', key_display_name: 'United Kingdom', count: 300 }, { key: 'https://openalex.org/countries/CN', key_display_name: 'China', count: 200 }] };
+  else if (u.includes('group_by=primary_location.source.id')) body = { group_by: [{ key: 'https://openalex.org/S1', key_display_name: 'Nature Communications', count: 80 }] };
+  else if (u.includes('group_by=type')) body = { group_by: [{ key: 'article', key_display_name: 'article', count: 900 }, { key: 'preprint', key_display_name: 'preprint', count: 100 }] };
+  else if (u.includes('sort=cited_by_count:desc') && u.includes('title_and_abstract')) body = { results: [{ id: 'https://openalex.org/W5', doi: 'https://doi.org/10.1/land', display_name: 'A landmark spatial paper', publication_year: 2016, cited_by_count: 3000, authorships: [], primary_location: { source: { display_name: 'Cell' } } }] };
+  else if (u.includes('group_by=authorships.author.id')) body = { group_by: [{ key: 'https://openalex.org/APS', key_display_name: 'Sam Spatial', count: 41 }, { key: 'https://openalex.org/A77', key_display_name: 'Lee Leader', count: 55 }] };
   else if (u.includes('group_by=authorships.institutions.id')) body = { group_by: [{ key: 'https://openalex.org/I9', key_display_name: 'Broad Institute', count: 120 }] };
   else if (u.includes('group_by=')) body = { group_by: [{ key: '2021', count: u.includes('primary_topic') ? 50 : 1e6 }, { key: '2024', count: u.includes('primary_topic') ? 90 : 1.1e6 }] };
   else if (u.includes('filter=openalex:')) body = { results: ['W7', 'W8', 'W9', 'W80'].filter((w) => u.includes(w)).map((w) => oaMeta(w, `Landmark method ${w}`)) };
@@ -630,6 +641,26 @@ try {
   await page.waitForSelector('#digest-card li:has-text("Tumour niches mapped")');
   await page.waitForSelector('#digest-card a:has-text("Spatial tumour ecology (1)")');
   ok('weekly digest: ranked papers, field alerts, filters, add to library, home card');
+
+  // ---- Field trends over all literature
+  await go('#/trends');
+  await page.fill('#tf [name=q]', 'spatial, niche');
+  await page.fill('#tf [name=from]', '2012');
+  await page.fill('#tf [name=to]', '2026');
+  await page.click('#tf button.primary');
+  await page.waitForSelector('#tr-overview p:has-text("1,500 works in 2012–2026")');
+  await page.waitForSelector('#tr-tech tr.tech-row:has-text("Spatial transcriptomics") .pill:has-text("rising")');
+  await page.waitForSelector('#tr-tech tr.tech-row:has-text("RNAi / shRNA") .pill:has-text("declining")');
+  await page.click('#tr-tech tr.tech-row:has-text("Spatial transcriptomics")');
+  await page.waitForSelector('#tr-tech .plat-out tr:has-text("MERFISH / MERSCOPE")');
+  await page.waitForSelector('#tr-topics svg.heatmap');
+  await page.waitForSelector('#tr-geo tr:has-text("United Kingdom")');
+  await page.waitForSelector('#tr-venues tr:has-text("Nature Communications")');
+  await page.waitForSelector('#tr-land li:has-text("A landmark spatial paper")');
+  await page.waitForSelector('#tr-overview p:has-text("Your library has")');
+  await page.locator('#tr-tech').scrollIntoViewIfNeeded();
+  await shot('trends');
+  ok('field trends from all literature: growth, techniques (rising/declining, platforms), topics, countries, venues, landmarks');
 
   // ---- Insights
   await go('#/insights?tab=trends&level=topic');
