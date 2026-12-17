@@ -12,6 +12,9 @@ import { authorStats, whiteSpace, findAbbreviations, entrezQuery, trialsQuery, t
 import { labelsOf } from '../insights-data.js';
 import { shortOa } from '../links.js';
 import { minedAccessions, accessionLink } from '../idresolve.js';
+import { fetchBaseline, baselineFilter, libraryIndex, compareShares } from '../baseline.js';
+import { lookup } from '../metadata.js';
+import { findOrCreatePaper } from './addbylink.js';
 
 const TABS = [
   ['Learn the field', [['papers', 'Papers'], ['tech', 'Enabling technologies'], ['questions', 'Open questions'], ['milestones', 'Milestones'], ['people', 'People & labs'], ['glossary', 'Glossary']]],
@@ -25,6 +28,7 @@ const EMPTY = { name: '', description: '', keywords: '', tags: [], project_ids: 
 let data = null;          // library data, loaded once per visit
 let crit = { ...EMPTY };  // current selection (unsaved edits included)
 let field = null;         // saved field being edited, if any
+let baseline = null;      // literature baseline sample: { key, papers, total, filter, mode, size, from }
 
 export async function analyzeView(root, { params }) {
   const [papers, projectLinks, projects, products, links, fields, tags] = await Promise.all([
@@ -93,6 +97,7 @@ function renderPage(root, tab) {
           ${set.length ? `<span class="muted small">${yearSpan(set)} · ${set.filter((p) => p.oa_meta).length} with OpenAlex data</span>` : ''}</div>
         ${TABS.map(([group, tabs]) => `<nav class="tabs flat grouped"><span class="tab-group">${group}</span>${tabs.filter(([k]) => k !== 'curated' || field)
           .map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>`).join('')}
+        ${set.length ? baselineBar(set) : ''}
         <div id="atab"></div>
       </section>
     </div>`;
@@ -126,6 +131,7 @@ function renderPage(root, tab) {
 
   const el = root.querySelector('#atab');
   if (!set.length) { el.innerHTML = '<p class="muted">Choose papers on the left, or click a suggested field.</p>'; return; }
+  bindBaselineBar(root, set, tab);
   const tech = findTechnologies(set);
   if (tab === 'papers') papersTab(el, set, root, tab);
   else if (tab === 'tech') techTab(el, set, tech);
@@ -179,15 +185,19 @@ const bindPins = (el, items) => el.querySelectorAll('[data-pin]').forEach((b) =>
 
 // ------------------------------------------------------------------ papers
 function papersTab(el, set, root, tab) {
+  const b = currentBase();
+  const bias = b ? biasOverview(set, b) : null;
   const topics = new Map();
   for (const p of set) { const t = p.oa_meta?.topics?.[0]?.name; if (t) topics.set(t, (topics.get(t) || 0) + 1); }
   const sorted = [...set].sort((a, b) => (b.oa_meta?.year ?? b.year ?? 0) - (a.oa_meta?.year ?? a.year ?? 0));
   el.innerHTML = `
+    ${bias ? bias.html : ''}
     ${yearBars(set)}
     ${topics.size ? `<p class="small"><b>Main OpenAlex topics:</b> ${[...topics].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${esc(t)} (${n})`).join(' · ')}</p>` : ''}
     <ul class="list">${sorted.slice(0, 300).map((p) => `<li class="row between"><div>${plink(p)}<div class="meta">${pmeta(p)}</div></div>
       <button class="ghost small" data-ex="${p.id}" title="Exclude from this selection">✕</button></li>`).join('')}</ul>
     ${sorted.length > 300 ? `<p class="muted small">…and ${sorted.length - 300} more</p>` : ''}`;
+  bias?.bind(el);
   el.querySelectorAll('[data-ex]').forEach((b) => (b.onclick = () => {
     crit.excluded_ids = [...new Set([...crit.excluded_ids, b.dataset.ex])];
     crit.paper_ids = crit.paper_ids.filter((x) => x !== b.dataset.ex);
@@ -223,6 +233,10 @@ function techTab(el, set, tech, view = el.dataset.view || 'classes') {
 }
 
 function techClasses(el, set, tech, platforms) {
+  const b = currentBase();
+  const cmp = b ? new Map(compareShares(tech.map((t) => ({ name: t.name, n: t.n })), findTechnologies(b.papers).map((t) => ({ name: t.name, n: t.n })),
+    set.length, b.papers.length).map((r) => [r.name, r])) : null;
+  const missingInLib = cmp ? [...cmp.values()].filter((r) => r.flag === 'missing from library' && r.nBase >= 3) : [];
   const ys = set.map((p) => p.oa_meta?.year ?? p.year).filter(Boolean);
   const y0 = Math.min(...ys), y1 = Math.max(...ys);
   const cats = [...new Set(tech.map((t) => t.category))];
@@ -245,16 +259,18 @@ function techClasses(el, set, tech, platforms) {
     <p class="muted small">Broad technique classes named in titles and abstracts (curated list of ~45). Counts are papers mentioning the technique, which includes papers
       that only discuss it. Click a class for the <b>specific platforms</b> it is done with and the sentence that mentions it. The coloured strip shows papers per year, ${y0}–${y1}.</p>
     <div class="row wrap small">Category: <a href="#" class="tag active" data-cat="">All</a>${cats.map((c) => `<a href="#" class="tag" data-cat="${esc(c)}">${esc(c)}</a>`).join('')}</div>
-    ${tech.length ? `<table class="tbl tech-tbl"><thead><tr><th>Technology class</th><th>Category</th><th>Papers</th><th>First used</th><th>${y0}–${y1}</th><th></th></tr></thead><tbody>
+    ${tech.length ? `<table class="tbl tech-tbl"><thead><tr><th>Technology class</th><th>Category</th><th>Papers</th><th>First used</th><th>${y0}–${y1}</th>${cmp ? '<th>Literature</th>' : ''}<th></th></tr></thead><tbody>
       ${tech.map((t, i) => { items.push({ kind: 'technology', text: `${t.name}: used in ${t.n} papers (${t.firstYear}–${t.lastYear})` });
         const np = platforms.filter((p) => p.cls === t.name).length;
         return `<tr class="tech-row" data-i="${i}" data-cat="${esc(t.category)}"><td><b>${esc(t.name)}</b>${np ? ` <span class="pill ex">${np} platform${np > 1 ? 's' : ''}</span>` : ''}</td><td class="small muted">${esc(t.category)}</td>
           <td><span class="nbar"><span style="width:${Math.round(t.share * 100)}%"></span></span> ${t.n} <span class="muted small">(${Math.round(t.share * 100)}%)</span></td>
-          <td>${t.firstYear || ''}</td><td>${strip(t)}</td><td><button class="small ghost" data-pin="${i}">Pin</button></td></tr>
-          <tr class="tech-detail" data-for="${i}" hidden><td colspan="6">${mix(t)}<ul class="small">${t.papers.slice(0, 25).map((h) => {
+          <td>${t.firstYear || ''}</td><td>${strip(t)}</td>${cmp ? `<td>${pct(cmp.get(t.name).shareBase)} ${flagPill(cmp.get(t.name).flag)}</td>` : ''}<td><button class="small ghost" data-pin="${i}">Pin</button></td></tr>
+          <tr class="tech-detail" data-for="${i}" hidden><td colspan="${cmp ? 7 : 6}">${mix(t)}<ul class="small">${t.papers.slice(0, 25).map((h) => {
             const p = data.byId.get(h.id); return `<li>${plink(p)} <span class="muted">${h.year || ''}</span><br><span class="muted">“${esc(h.snippet)}”</span></li>`; }).join('')}</ul>
             ${t.papers.length > 25 ? `<p class="muted small">…and ${t.papers.length - 25} more</p>` : ''}</td></tr>`; }).join('')}
-    </tbody></table>` : '<p class="muted">No known technologies mentioned in these titles/abstracts.</p>'}`;
+    </tbody></table>` : '<p class="muted">No known technologies mentioned in these titles/abstracts.</p>'}
+    ${missingInLib.length ? `<p class="small"><b>Used in the literature sample but not in your papers:</b> ${missingInLib.map((r) => `${esc(r.name)} (${pct(r.shareBase)})`).join(' · ')}</p>` : ''}
+    ${cmp ? '<p class="muted small">Literature = share of the baseline sample mentioning the technique. Over- or under-represented = at least twice or half the literature share.</p>' : ''}`;
   el.querySelectorAll('.tech-row').forEach((r) => (r.onclick = (e) => {
     if (e.target.closest('button')) return;
     const d = el.querySelector(`.tech-detail[data-for="${r.dataset.i}"]`); d.hidden = !d.hidden;
@@ -269,15 +285,16 @@ function techClasses(el, set, tech, platforms) {
 }
 
 // Platforms in this set vs a comparison set from the library
-function techPlatforms(el, set, platforms, cmpKey = el.dataset.cmp || 'rest') {
+function techPlatforms(el, set, platforms, cmpKey = el.dataset.cmp || (currentBase() ? 'base' : 'rest')) {
   el.dataset.cmp = cmpKey;
   const setIds = new Set(set.map((p) => p.id));
   const suggestions = suggestFields(data.papers, data.links);
-  const options = [['rest', 'Rest of the library'],
+  const options = [...(currentBase() ? [['base', 'Literature baseline (OpenAlex sample)']] : []), ['rest', 'Rest of the library'],
     ...data.fields.filter((f) => f.id !== field?.id).map((f) => [`field:${f.id}`, `Field: ${f.name}`]),
     ...suggestions.map((g, i) => [`sugg:${i}`, `Suggested: ${g.name}`])];
   let other;
-  if (cmpKey === 'rest') other = data.papers.filter((p) => !setIds.has(p.id));
+  if (cmpKey === 'base' && currentBase()) other = currentBase().papers;
+  else if (cmpKey === 'rest' || cmpKey === 'base') other = data.papers.filter((p) => !setIds.has(p.id));
   else if (cmpKey.startsWith('field:')) { const f = data.fields.find((x) => `field:${x.id}` === cmpKey); other = f ? selectPapers(data.papers, { ...EMPTY, ...f }, data.projectLinks) : []; }
   else { const g = suggestions[+cmpKey.split(':')[1]]; const ids = new Set(g?.paperIds || []); other = data.papers.filter((p) => ids.has(p.id)); }
   const rows = comparePlatforms(platforms, findPlatforms(other, data.products), set.length, other.length);
@@ -385,6 +402,22 @@ function questionsTab(el, set) {
           <button class="small ghost" data-pin="${i}">Pin</button></li>`; }).join('')}</ul></div>`).join('') || '<p class="muted">No gap statements found in these abstracts.</p>'}`;
   el.querySelector('#q-future').onchange = (e) => { el.dataset.future = e.target.checked ? '1' : ''; questionsTab(el, set); };
   bindPins(el, items);
+  const b = currentBase();
+  if (b) {
+    // group library and literature gap statements together; keep groups no library paper raises
+    const lib = qs.map((q) => ({ ...q, src: 'lib' }));
+    const lit = extractOpenQuestions(b.papers).filter((q) => withFuture || q.kind === 'gap').map((q) => ({ ...q, src: 'base' }));
+    const both = groupQuestions([...lib, ...lit]);
+    const notInLib = both.filter((g) => g.items.every((q) => q.src === 'base')).slice(0, 15);
+    const shared = both.filter((g) => g.items.some((q) => q.src === 'base') && g.items.some((q) => q.src === 'lib')).length;
+    const byId = new Map(b.papers.map((p) => [p.id, p]));
+    el.insertAdjacentHTML('beforeend', `<section class="card-inset"><h3>Gaps raised in the literature sample</h3>
+      <p class="small">${lit.length} gap statements in ${b.papers.length} baseline papers; ${shared} of their themes also appear in your papers.
+        These themes are raised in the literature but by none of your papers, so the library may under-represent them:</p>
+      ${notInLib.map((g) => `<div class="qgroup"><h4>${g.label.length ? esc(g.label.join(' · ')) : 'Other'} <small class="muted">${g.papers} paper${g.papers > 1 ? 's' : ''}</small></h4>
+        <ul class="list small">${g.items.slice(0, 4).map((q) => { const p = byId.get(q.paperId); return `<li>${esc(q.sentence)}<div class="meta">${p ? blink(p) : ''} · ${q.year || ''}</div></li>`; }).join('')}</ul></div>`).join('')
+        || '<p class="muted small">None: every theme in the sample is also raised in your papers.</p>'}</section>`);
+  }
 }
 
 // ------------------------------------------------------------------ milestones
@@ -412,6 +445,18 @@ async function milestonesTab(el, set, tech) {
           <button class="small ghost" data-pin="${i}">Pin</button></div>`;
       }).join('')}</li>`).join('') || '<li class="muted">No milestones found.</li>'}</ol>`;
   bindPins(el, items);
+  const b = currentBase();
+  if (b) {
+    const inLib = libraryIndex(data.papers);
+    const byId = new Map(b.papers.map((p) => [p.id, p]));
+    const msB = milestones(b.papers, { technologies: findTechnologies(b.papers) }).filter((m) => !inLib(byId.get(m.paperId)) && m.kinds.some((k) => k !== 'tech_first'));
+    const list = msB.map((m) => byId.get(m.paperId));
+    el.insertAdjacentHTML('beforeend', `<section class="card-inset"><h3>Literature milestones not in your library <small class="muted">${msB.length}</small></h3>
+      <p class="muted small">The same rules applied to the baseline sample${b.mode === 'random' ? ' (a random sample: some landmarks may not be in it; try “most cited”)' : ''}.</p>
+      <ul class="list small">${msB.map((m, i) => { const p = byId.get(m.paperId); return `<li class="row between"><span><b>${m.year}</b> ${blink(p)}
+        <div class="meta">${m.reasons.map(esc).join('; ')}</div></span><button class="small" data-badd="${i}">Add</button></li>`; }).join('') || '<li class="muted">None: your library has them all.</li>'}</ul></section>`);
+    bindAdds(el, list);
+  }
 }
 
 // ------------------------------------------------------------------ curated
@@ -477,6 +522,17 @@ function peopleTab(el, set) {
       ${topics.length ? `<p class="small muted">Most prolific authors and institutions across all papers whose primary OpenAlex topic is one of this set's top topics:
         ${topics.map((t) => esc(t.name)).join(' · ')}. Paper counts, not quality; review-heavy or consortium authors rank high.</p>
         <button class="small" id="pp-go">Look up</button><div id="pp-out"></div>` : '<p class="muted small">Needs OpenAlex topics for these papers.</p>'}</section>`;
+  const b = currentBase();
+  if (b) {
+    const lit = authorStats(b.papers).people.filter((a) => a.senior > 0).slice(0, 20);
+    const mine = new Set(people.map((a) => a.id));
+    const cover = lit.filter((a) => mine.has(a.id)).length;
+    el.insertAdjacentHTML('beforeend', `<section class="card-inset"><h3>Senior authors in the literature sample</h3>
+      <p class="small">${cover} of the ${lit.length} most frequent senior authors in the ${b.papers.length}-paper sample also appear in your papers.</p>
+      <table class="tbl"><thead><tr><th>Name</th><th>Institution</th><th>Senior-author papers in sample</th><th></th></tr></thead><tbody>
+      ${lit.map((a) => `<tr><td><a target="_blank" rel="noopener" href="https://openalex.org/${esc(a.id)}">${esc(a.name)}</a></td><td class="small">${esc(a.institution || '')}</td>
+        <td>${a.senior}</td><td>${mine.has(a.id) ? '<span class="pill ex">in your papers</span>' : '<span class="pill rep">not in your papers</span>'}</td></tr>`).join('')}</tbody></table></section>`);
+  }
   el.querySelector('#pp-go')?.addEventListener('click', async (e) => {
     e.target.disabled = true;
     const out = el.querySelector('#pp-out');
@@ -502,11 +558,30 @@ function whitespaceTab(el, set, tech, level = el.dataset.level || 'topic') {
   el.dataset.level = level;
   const ws = whiteSpace(set, tech, (p) => labelsOf(p, level));
   const gaps = ws.cells.filter((c) => c.gap).sort((a, b) => b.expected - a.expected);
+  const base = currentBase();
+  const verdict = new Map();
+  if (base) {
+    const techB = new Map(findTechnologies(base.papers).map((t) => [t.name, new Set(t.papers.map((h) => h.id))]));
+    const lab = new Map(base.papers.map((p) => [p.id, new Set(labelsOf(p, level))]));
+    const N = base.papers.length;
+    for (const g of gaps) {
+      const ids = techB.get(g.tech) || new Set();
+      const topicN = [...lab.values()].filter((ls) => ls.has(g.topic)).length;
+      const obs = [...ids].filter((id) => lab.get(id)?.has(g.topic)).length;
+      const exp = (ids.size * topicN) / (N || 1);
+      const v = exp < 1.5 ? { k: 'unclear', t: `too few literature papers to judge (${obs} observed, ${exp.toFixed(1)} expected)` }
+        : obs / exp <= 0.34 ? { k: 'gap', t: `rare in the literature too (${obs} vs ${exp.toFixed(1)} expected): a genuine gap` }
+          : obs / exp >= 0.67 ? { k: 'blind', t: `common in the literature (${obs} vs ${exp.toFixed(1)} expected): a blind spot of your library, not of the field` }
+            : { k: 'unclear', t: `somewhat under-studied in the literature (${obs} vs ${exp.toFixed(1)} expected)` };
+      verdict.set(`${g.tech}|${g.topic}`, v);
+    }
+  }
   const cell = (t, c) => ws.cells.find((x) => x.tech === t && x.topic === c);
   el.innerHTML = `
     <p class="muted small">Pairs of a technique and a topic that are each common in this set but rarely appear in the same paper. Expected = papers using the technique
       × papers on the topic ÷ ${ws.N} (if they were unrelated); a cell is flagged when expected ≥ 1.5 and observed ≤ a third of that.
-      A gap can mean an untried opportunity, or that the technique does not suit the question: check the wider literature (button) before acting on it.</p>
+      A gap can mean an untried opportunity, or that the technique does not suit the question: check the wider literature (button) before acting on it.
+      ${currentBase() ? 'Each gap is also checked against the literature baseline: <b>genuine gap</b> = rare there too; <b>library blind spot</b> = common in the field, just missing from your papers.' : '<b>Build the literature baseline</b> (above) to tell genuine gaps from blind spots of your library.'}</p>
     <label class="small">Topics from <select id="ws-level">${[['topic', 'OpenAlex topics'], ['topic_all', 'All 3 topics per paper'], ['keyword', 'OpenAlex keywords'], ['mesh', 'MeSH major terms'], ['tag', 'Lab tags']]
       .map(([v, l]) => `<option value="${v}" ${v === level ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     ${ws.rows.length && ws.cols.length ? `<div class="hm-wrap"><table class="tbl ws-tbl"><thead><tr><th>Technique \\ topic</th>${ws.cols.map((c) => `<th title="${esc(c.name)}">${esc(c.name.length > 26 ? c.name.slice(0, 25) + '…' : c.name)}<br><span class="muted small">${c.n}</span></th>`).join('')}</tr></thead>
@@ -515,6 +590,7 @@ function whitespaceTab(el, set, tech, level = el.dataset.level || 'topic') {
       <h3>Candidate gaps <small class="muted">${gaps.length}</small></h3>
       <ul class="list">${gaps.slice(0, 20).map((g, i) => `<li data-g="${i}"><b>${esc(g.tech)}</b> × <b>${esc(g.topic)}</b>
         <span class="muted small">· ${g.observed} paper${g.observed === 1 ? '' : 's'} vs ${g.expected} expected</span>
+        ${verdict.has(`${g.tech}|${g.topic}`) ? (() => { const v = verdict.get(`${g.tech}|${g.topic}`); return `<div class="small"><span class="pill ${v.k === 'gap' ? 'new' : v.k === 'blind' ? 'rep' : 'ex'}">${v.k === 'gap' ? 'genuine gap' : v.k === 'blind' ? 'library blind spot' : 'unclear'}</span> Literature sample: ${esc(v.t)}</div>`; })() : ''}
         <div class="row small"><button class="small ws-check">Check the wider literature</button><button class="small ghost ws-idea">Start an idea from this</button></div>
         <div class="ws-out small"></div></li>`).join('') || '<li class="muted">No strong gaps at this level; try another topic source.</li>'}</ul>`
       : '<p class="muted">Needs at least a few papers per technique and topic (3 or more).</p>'}`;
@@ -732,4 +808,89 @@ async function glossaryTab(el, set, tech) {
   el.querySelectorAll('[data-tech]').forEach((b) => (b.onclick = () => { const t = tech.filter((x) => !have.has(x.name.toLowerCase()))[+b.dataset.tech];
     const pl = findPlatforms(set, data.products).filter((p) => p.cls === t.name).map((p) => p.name);
     save({ term: t.name, definition: `${t.category} technique.${pl.length ? ` Platforms seen in these papers: ${pl.join(', ')}.` : ''}`, source: 'technology', paper_id: t.papers[0]?.id }); }));
+}
+
+// ================================================================== literature baseline
+const baseKey = () => JSON.stringify([crit.keywords || '', crit.tags, crit.project_ids, crit.paper_ids, crit.excluded_ids, crit.year_from, crit.year_to]);
+const currentBase = () => (baseline && baseline.key === baseKey() ? baseline : null);
+const ext = (p) => (p.doi ? `https://doi.org/${p.doi}` : `https://openalex.org/${p.openalex_id}`);
+const blink = (p) => `<a target="_blank" rel="noopener" href="${esc(ext(p))}">${esc(p.title)}</a>`;
+const pct = (x) => `${(x * 100).toFixed(x < 0.1 ? 1 : 0)}%`;
+const FLAG = { 'over-represented in library': 'new', 'only in library': 'new', 'under-represented in library': 'rep', 'missing from library': 'rep' };
+const flagPill = (f) => (FLAG[f] ? `<span class="pill ${FLAG[f]}">${esc(f)}</span>` : `<span class="muted small">${esc(f)}</span>`);
+
+function baselineBar(set) {
+  const b = currentBase();
+  const topics = topTopicIds(set);
+  const def = crit.keywords ? `keywords: <code>${esc(crit.keywords)}</code>` : topics.length ? `the set's main OpenAlex topics: ${topics.map((t) => esc(t.name)).join(' · ')}` : null;
+  const y = new Date().getFullYear();
+  const stale = baseline && !b;
+  return `<details class="base-bar" ${b || stale ? 'open' : ''}><summary><b>Compare with the literature</b>
+      ${b ? `<span class="pill new">on: ${b.papers.length} papers, ${b.mode === 'random' ? 'random sample' : 'most cited'} of ${b.total?.toLocaleString() ?? '?'}</span>`
+        : stale ? '<span class="pill rep">selection changed: rebuild</span>' : '<span class="muted small">off</span>'}</summary>
+    <p class="muted small">Your library is a selected sample: what the lab chose to collect. The baseline is a sample of the whole field from OpenAlex, defined by
+      ${def || '<i>keywords or OpenAlex topics (none available yet)</i>'}. Every analysis then shows the literature alongside your papers and flags
+      differences as possible library bias. A random sample (fixed seed, so it is reproducible) represents the field; “most cited” represents its landmarks.</p>
+    ${def ? `<form id="bl-form" class="xf">
+      <label>Sample<select name="mode"><option value="random" ${b?.mode !== 'cited' ? 'selected' : ''}>Random sample of the field</option><option value="cited" ${b?.mode === 'cited' ? 'selected' : ''}>Most-cited papers</option></select></label>
+      <label>Size<select name="size">${[200, 300, 500].map((n) => `<option ${n === (b?.size || 300) ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      <label>Published since<select name="from">${[5, 10, 15, 25].map((n) => `<option value="${y - n + 1}" ${y - n + 1 === (b?.from || y - 9) ? 'selected' : ''}>${y - n + 1}</option>`).join('')}</select></label>
+      <button class="primary">${b ? 'Rebuild' : 'Build baseline'}</button>${b ? '<button type="button" class="ghost" id="bl-off">Turn off</button>' : ''}
+    </form><div id="bl-status" class="small">${b ? `OpenAlex filter: <code>${esc(b.filter)}</code>` : ''}</div>` : ''}
+  </details>`;
+}
+
+function bindBaselineBar(root, set, tab) {
+  const form = root.querySelector('#bl-form');
+  if (!form) return;
+  root.querySelector('#bl-off')?.addEventListener('click', () => { baseline = null; renderPage(root, tab); });
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(form), st = root.querySelector('#bl-status');
+    const filter = baselineFilter({ keywords: crit.keywords, topicIds: topTopicIds(set).map((t) => t.id), from: +d.from, to: crit.year_to });
+    st.innerHTML = `Sampling OpenAlex… <progress max="${d.size}" value="0"></progress>`;
+    form.querySelector('button.primary').disabled = true;
+    try {
+      const r = await fetchBaseline(filter, { size: +d.size, mode: d.mode, onProgress: (n) => { const pr = st.querySelector('progress'); if (pr) pr.value = n; } });
+      if (!r.papers.length) { st.textContent = 'OpenAlex returned no papers for this field definition.'; form.querySelector('button.primary').disabled = false; return; }
+      baseline = { key: baseKey(), papers: r.papers, total: r.total, filter, mode: d.mode, size: +d.size, from: +d.from };
+      renderPage(root, tab);
+    } catch (err) { st.innerHTML = `<span class="error">OpenAlex: ${esc(err.message)}</span>`; form.querySelector('button.primary').disabled = false; }
+  };
+}
+
+async function addFromBaseline(btn, p) {
+  btn.disabled = true; btn.textContent = 'Adding…';
+  try {
+    let rec;
+    try { rec = p.doi ? await lookup(p.doi) : null; } catch { rec = null; }
+    rec = rec || { title: p.title, doi: p.doi, pmid: p.pmid, authors: p.authors, journal: p.journal, year: p.year, abstract: p.abstract };
+    const r = await findOrCreatePaper({ ...rec, abstract: rec.abstract || p.abstract }, ['from-literature']);
+    btn.outerHTML = `<a class="button small" href="#/paper/${r.id}">${r.existed ? 'In library' : '✓ Added'} →</a>`;
+  } catch (err) { fail(err, 'Add'); btn.disabled = false; btn.textContent = 'Add'; }
+}
+const bindAdds = (el, list) => el.querySelectorAll('[data-badd]').forEach((b) => (b.onclick = () => addFromBaseline(b, list[+b.dataset.badd])));
+
+function biasOverview(set, b) {
+  const inLib = libraryIndex(data.papers);
+  const covered = b.papers.filter(inLib).length;
+  const bins = [[0, 2010, '≤2010'], [2011, 2015, '2011–15'], [2016, 2020, '2016–20'], [2021, 9999, '2021–']];
+  const share = (ps, lo, hi) => ps.filter((p) => { const y = p.oa_meta?.year ?? p.year; return y >= lo && y <= hi; }).length / (ps.length || 1);
+  const topicsOf = (ps) => { const m = new Map(); for (const p of ps) { const t = p.oa_meta?.topics?.[0]?.name; if (t) m.set(t, (m.get(t) || 0) + 1); } return [...m].map(([name, n]) => ({ name, n })); };
+  const tc = compareShares(topicsOf(set), topicsOf(b.papers), set.length, b.papers.length).filter((r) => r.flag !== 'similar' && r.flag !== 'too few').slice(0, 10);
+  const med = (ps) => { const c = ps.map((p) => p.cited_by_count).filter((x) => x != null).sort((a, z) => a - z); return c.length ? c[Math.floor(c.length / 2)] : null; };
+  const preprint = (ps) => ps.filter((p) => /rxiv|preprint/i.test(p.journal || '') || p.oa_meta?.type === 'preprint').length / (ps.length || 1);
+  const missing = b.papers.filter((p) => !inLib(p)).sort((x, y) => (y.cited_by_count || 0) - (x.cited_by_count || 0)).slice(0, 10);
+  const html = `<section class="card-inset"><h3>Library vs literature</h3>
+    <p class="small">Your library contains <b>${covered}</b> of the ${b.papers.length} baseline papers (${pct(covered / b.papers.length)}).
+      Median citations: library ${med(set) ?? '–'}, literature ${med(b.papers) ?? '–'}. Preprints: library ${pct(preprint(set))}, literature ${pct(preprint(b.papers))}.</p>
+    <table class="tbl"><thead><tr><th>Published</th>${bins.map(([, , l]) => `<th>${l}</th>`).join('')}</tr></thead><tbody>
+      <tr><td>Library</td>${bins.map(([lo, hi]) => `<td>${pct(share(set, lo, hi))}</td>`).join('')}</tr>
+      <tr><td>Literature</td>${bins.map(([lo, hi]) => `<td>${pct(share(b.papers, lo, hi))}</td>`).join('')}</tr></tbody></table>
+    ${tc.length ? `<h4>Topics that differ most</h4><table class="tbl"><thead><tr><th>OpenAlex topic</th><th>Library</th><th>Literature</th><th></th></tr></thead><tbody>
+      ${tc.map((r) => `<tr><td>${esc(r.name)}</td><td>${pct(r.share)}</td><td>${pct(r.shareBase)}</td><td>${flagPill(r.flag)}</td></tr>`).join('')}</tbody></table>` : ''}
+    ${missing.length ? `<h4>Most-cited baseline papers not in your library</h4><ul class="list small">${missing.map((p, i) => `<li class="row between"><span>${blink(p)}
+      <span class="muted">${p.year || ''} · ${(p.cited_by_count || 0).toLocaleString()} citations</span></span><button class="small" data-badd="${i}">Add</button></li>`).join('')}</ul>` : ''}
+  </section>`;
+  return { html, bind: (el) => bindAdds(el, missing) };
 }

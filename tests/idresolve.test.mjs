@@ -31,7 +31,7 @@ test('identifiers completed by DOI, PMID and exact title+year', async () => {
     { title: 'Spatial niches shape tumour evolution', year: 2015 },        // year too far from both
     { doi: '10.9/unknown', title: 'Not indexed' },
   ];
-  const out = await resolveIds(recs, { fetchFn });
+  const out = await resolveIds(recs, { fetchFn, pace: 0 });
   assert.deepEqual(out[0], { pmid: '111', pmcid: 'PMC9', doi: '10.1/journal', epmc_id: 'MED:111', preprint: false, via: 'DOI' });
   assert.deepEqual([out[1].pmid, out[1].epmc_id, out[1].preprint], [null, 'PPR:PPR7', true]);
   assert.deepEqual([out[2].doi, out[2].via], ['10.2/pm', 'PMID']);
@@ -39,6 +39,7 @@ test('identifiers completed by DOI, PMID and exact title+year', async () => {
   assert.equal(out[4], null);
   assert.equal(out[5], null, 'no title fallback when a DOI exists but is not indexed');
   assert.equal(calls.filter((q) => q.startsWith('DOI:')).length, 1, 'DOIs are batched');
+  assert.equal(out.failed.size, 0);
 });
 
 test('fill never overwrites, and respects identifiers used by other papers', () => {
@@ -58,4 +59,30 @@ test('text-mined data accessions', async () => {
   assert.deepEqual(m.get('PPR:PPR7').map((a) => a.acc), ['GSE123456', 'PRJNA99']);
   assert.equal(guessDb('E-MTAB-1234'), 'ArrayExpress');
   assert.equal(accessionLink('GSE1'), 'https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE1');
+});
+
+test('transient 503 is retried; a dead batch falls back to PubMed, then is reported, never aborting the run', async () => {
+  let n = 0;
+  const flaky = async (url) => {
+    n++;
+    if (n === 1) return { ok: false, status: 503, headers: { get: () => null } };
+    return fetchFn(url);
+  };
+  const a = await resolveIds([{ doi: '10.2/pm' }], { fetchFn: flaky, pace: 0, retry: { baseDelay: 1 } });
+  assert.equal(a[0].pmid, '222');
+
+  const urls = [];
+  const epmcDown = async (url) => {
+    urls.push(new URL(url).hostname);
+    if (url.includes('europepmc')) return { ok: false, status: 503, headers: { get: () => null } };
+    if (url.includes('esearch')) return { ok: true, json: async () => ({ esearchresult: { idlist: ['555'] } }) };
+    return { ok: true, json: async () => ({ result: { uids: ['555'], 555: { articleids: [{ idtype: 'doi', value: '10.5/X' }, { idtype: 'pmc', value: 'PMC5' }] } } }) };
+  };
+  const saved = [];
+  const b = await resolveIds([{ doi: '10.5/x' }, { pmid: '9', title: 'x' }], { fetchFn: epmcDown, pace: 0, retry: { tries: 2, baseDelay: 1 },
+    onBatch: async (idx) => { saved.push(idx); } });
+  assert.deepEqual(b[0], { pmid: '555', pmcid: 'PMC5', doi: '10.5/x', epmc_id: 'MED:555', preprint: false, via: 'DOI (PubMed)' });
+  assert.ok(b.failed.has(1) && !b.failed.has(0), 'PMID batch reported as unchecked');
+  assert.deepEqual(saved, [[0], [1]], 'callers can save after every batch');
+  assert.ok(urls.includes('eutils.ncbi.nlm.nih.gov'));
 });

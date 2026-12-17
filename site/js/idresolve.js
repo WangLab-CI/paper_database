@@ -10,11 +10,48 @@ const EPMC = 'https://www.ebi.ac.uk/europepmc/webservices/rest/search';
 const normT = (t) => String(t || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
 const normDoi = (d) => (d ? String(d).toLowerCase().trim() : null);
 
-async function query(q, pageSize, fetchFn) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Retry transient failures (429 / 5xx / network) with exponential back-off, honouring Retry-After.
+export async function fetchJson(url, fetchFn, { tries = 4, baseDelay = 1500 } = {}) {
+  let last;
+  for (let a = 0; a < tries; a++) {
+    try {
+      const r = await fetchFn(url);
+      if (r.ok) return await r.json();
+      last = new Error(`${new URL(url).hostname.includes('ncbi') ? 'PubMed' : 'Europe PMC'} ${r.status}`);
+      if (r.status !== 429 && r.status < 500) throw last;               // a real error: do not retry
+      const ra = +(r.headers?.get?.('Retry-After') || 0);
+      await sleep(ra ? ra * 1000 : baseDelay * 2 ** a);
+    } catch (e) {
+      last = e;
+      if (/ [4]\d\d$/.test(e.message) && !/ 429$/.test(e.message)) throw e;
+      await sleep(baseDelay * 2 ** a);
+    }
+  }
+  throw last;
+}
+
+async function query(q, pageSize, fetchFn, opts) {
   const url = `${EPMC}?query=${encodeURIComponent(q)}&resultType=lite&format=json&pageSize=${pageSize}`;
-  const r = await fetchFn(url);
-  if (!r.ok) throw new Error(`Europe PMC ${r.status}`);
-  return (await r.json()).resultList?.result || [];
+  return (await fetchJson(url, fetchFn, opts)).resultList?.result || [];
+}
+
+// PubMed fallback for DOI → PMID / PMC ID when Europe PMC is unavailable.
+const EUTILS = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
+async function pubmedByDoi(dois, fetchFn, opts) {
+  const term = dois.map((d) => `"${d.replace(/"/g, '')}"[doi]`).join(' OR ');
+  const ids = (await fetchJson(`${EUTILS}/esearch.fcgi?db=pubmed&retmode=json&retmax=${dois.length * 2}&term=${encodeURIComponent(term)}`, fetchFn, opts)).esearchresult?.idlist || [];
+  if (!ids.length) return new Map();
+  const res = (await fetchJson(`${EUTILS}/esummary.fcgi?db=pubmed&retmode=json&id=${ids.join(',')}`, fetchFn, opts)).result || {};
+  const out = new Map();
+  for (const uid of res.uids || []) {
+    const art = res[uid]?.articleids || [];
+    const doi = normDoi(art.find((x) => x.idtype === 'doi')?.value);
+    const pmc = art.find((x) => x.idtype === 'pmc')?.value || null;
+    if (doi) out.set(doi, { pmid: String(uid), pmcid: pmc, doi, epmc_id: `MED:${uid}`, preprint: false, via: 'DOI (PubMed)' });
+  }
+  return out;
 }
 
 const ids = (hit, via) => ({
@@ -25,45 +62,64 @@ const better = (a, b) => (!a ? b : a.source !== 'MED' && b.source === 'MED' ? b 
 
 // records: [{ doi, pmid, title, year }]. Returns an array aligned with records:
 // { pmid, pmcid, doi, epmc_id, preprint, via } or null when nothing reliable was found.
-export async function resolveIds(records, { fetchFn = fetch, onProgress = () => {}, batch = 20, titleSearch = true } = {}) {
+// The array's .failed holds indices that could not be checked (service down); a failed
+// batch never stops the others. onBatch(indices) fires after each batch so callers can save.
+export async function resolveIds(records, { fetchFn = fetch, onProgress = () => {}, onBatch = async () => {}, batch = 10, titleSearch = true,
+  pace = 350, retry = {} } = {}) {
   const out = records.map(() => null);
+  out.failed = new Set();
   let done = 0;
   const tick = (n) => onProgress((done += n), records.length);
+  const step = async (indices, fn) => {
+    try { await fn(); } catch { for (const i of indices) out.failed.add(i); }
+    tick(indices.length);
+    await onBatch(indices, out);
+    if (pace) await sleep(pace);
+  };
 
-  // 1. by DOI
+  // 1. by DOI (Europe PMC, falling back to PubMed)
   const byDoi = records.map((r, i) => [i, normDoi(r.doi)]).filter(([, d]) => d);
   for (let k = 0; k < byDoi.length; k += batch) {
     const chunk = byDoi.slice(k, k + batch);
-    const hits = await query(chunk.map(([, d]) => `DOI:"${d.replace(/"/g, '')}"`).join(' OR '), chunk.length * 3, fetchFn);
-    const best = new Map();
-    for (const h of hits) { const d = normDoi(h.doi); if (d) best.set(d, better(best.get(d), h)); }
-    for (const [i, d] of chunk) if (best.has(d)) out[i] = ids(best.get(d), 'DOI');
-    tick(chunk.length);
+    await step(chunk.map(([i]) => i), async () => {
+      let best;
+      try {
+        const hits = await query(chunk.map(([, d]) => `DOI:"${d.replace(/"/g, '')}"`).join(' OR '), chunk.length * 3, fetchFn, retry);
+        best = new Map();
+        for (const h of hits) { const d = normDoi(h.doi); if (d) best.set(d, better(best.get(d), h)); }
+        for (const [i, d] of chunk) if (best.has(d)) out[i] = ids(best.get(d), 'DOI');
+      } catch (e) {
+        const pm = await pubmedByDoi(chunk.map(([, d]) => d), fetchFn, retry);   // throws if PubMed is down too
+        for (const [i, d] of chunk) if (pm.has(d)) out[i] = pm.get(d);
+      }
+    });
   }
   // 2. by PMID (records without a DOI match)
-  const byPmid = records.map((r, i) => [i, r.pmid ? String(r.pmid).trim() : null]).filter(([i, p]) => p && !out[i]);
+  const byPmid = records.map((r, i) => [i, r.pmid ? String(r.pmid).trim() : null]).filter(([i, p]) => p && !out[i] && !out.failed.has(i));
   for (let k = 0; k < byPmid.length; k += batch) {
     const chunk = byPmid.slice(k, k + batch);
-    const hits = await query(`(${chunk.map(([, p]) => `EXT_ID:${p.replace(/\D/g, '')}`).join(' OR ')}) AND SRC:MED`, chunk.length * 2, fetchFn);
-    const m = new Map(hits.map((h) => [String(h.pmid || h.id), h]));
-    for (const [i, p] of chunk) if (m.has(p)) out[i] = ids(m.get(p), 'PMID');
-    tick(chunk.length);
+    await step(chunk.map(([i]) => i), async () => {
+      const hits = await query(`(${chunk.map(([, p]) => `EXT_ID:${p.replace(/\D/g, '')}`).join(' OR ')}) AND SRC:MED`, chunk.length * 2, fetchFn, retry);
+      const m = new Map(hits.map((h) => [String(h.pmid || h.id), h]));
+      for (const [i, p] of chunk) if (m.has(p)) { out[i] = ids(m.get(p), 'PMID'); out.failed.delete(i); }
+    });
   }
   // 3. by exact title (+ year) for records with neither identifier
   if (titleSearch) {
     for (let i = 0; i < records.length; i++) {
       const r = records[i];
       if (out[i] || r.doi || r.pmid || !r.title || normT(r.title).length < 15) continue;
-      const words = String(r.title).replace(/[^\p{L}\p{N}\s-]/gu, ' ').replace(/\s+/g, ' ').trim();
-      const hits = await query(`TITLE:"${words}"`, 5, fetchFn);
-      let pick = null;
-      for (const h of hits) {
-        if (normT(h.title) !== normT(r.title)) continue;
-        if (r.year && h.pubYear && Math.abs(+h.pubYear - +r.year) > 1) continue;
-        pick = better(pick, h);
-      }
-      if (pick) out[i] = ids(pick, 'title');
-      tick(1);
+      await step([i], async () => {
+        const words = String(r.title).replace(/[^\p{L}\p{N}\s-]/gu, ' ').replace(/\s+/g, ' ').trim();
+        const hits = await query(`TITLE:"${words}"`, 5, fetchFn, retry);
+        let pick = null;
+        for (const h of hits) {
+          if (normT(h.title) !== normT(r.title)) continue;
+          if (r.year && h.pubYear && Math.abs(+h.pubYear - +r.year) > 1) continue;
+          pick = better(pick, h);
+        }
+        if (pick) out[i] = ids(pick, 'title');
+      });
     }
   }
   return out;
@@ -89,9 +145,7 @@ export async function minedAccessions(articleIds, { fetchFn = fetch } = {}) {
   for (let k = 0; k < articleIds.length; k += 8) {
     const chunk = articleIds.slice(k, k + 8);
     const url = `https://www.ebi.ac.uk/europepmc/annotations_api/annotationsByArticleIds?articleIds=${encodeURIComponent(chunk.join(','))}&type=${encodeURIComponent('Accession Numbers')}&format=JSON`;
-    const r = await fetchFn(url);
-    if (!r.ok) throw new Error(`Europe PMC annotations ${r.status}`);
-    for (const art of await r.json()) {
+    for (const art of await fetchJson(url, fetchFn)) {
       const key = `${art.source}:${art.extId}`;
       const accs = new Map();
       for (const a of art.annotations || []) for (const t of a.tags || []) {

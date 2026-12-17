@@ -184,6 +184,7 @@ export async function importView(root, { params }) {
               if (patch.epmc_id) ids.epmc++;
               if (found[i]?.preprint) ids.preprints++;
             });
+            ids.unchecked = found.failed.size;
             report.ids = ids;
             prog.max = nNew + nEx;
           }
@@ -257,7 +258,8 @@ export async function importView(root, { params }) {
           }
           toast(`Import done: ${report.inserted} new, ${report.updated} updated`, 'ok', 6000);
           form.insertAdjacentHTML('afterend', `<div class="ok import-report">
-            ${report.ids ? `<p class="small">Identifiers completed: <b>${report.ids.pmid}</b> PMIDs · <b>${report.ids.doi}</b> DOIs · ${report.ids.epmc} Europe PMC IDs${report.ids.preprints ? ` (${report.ids.preprints} preprints, which have no PMID)` : ''}.</p>` : ''}
+            ${report.ids ? `<p class="small">Identifiers completed: <b>${report.ids.pmid}</b> PMIDs · <b>${report.ids.doi}</b> DOIs · ${report.ids.epmc} Europe PMC IDs${report.ids.preprints ? ` (${report.ids.preprints} preprints, which have no PMID)` : ''}.
+              ${report.ids.unchecked ? `${report.ids.unchecked} papers could not be checked (Europe PMC busy): use “Complete missing identifiers in the library” later.` : ''}</p>` : ''}
             <p><b>${report.inserted}</b> new papers added · <b>${report.updated}</b> existing papers updated · ${report.unchanged} already up to date
               ${projectId ? ` · <b>${report.linked}</b> papers linked to <a href="#/project/${projectId}?tab=papers">the project →</a>` : ''}</p>
             ${report.failed.length ? `<details class="error"><summary>${report.failed.length} problems</summary><ul class="small">${report.failed.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></details>` : ''}
@@ -301,24 +303,38 @@ async function repairIds(btn, out) {
     const lib = await fetchAll('papers', 'id,title,year,doi,pmid,pmcid,epmc_id,arxiv_id');
     const todo = lib.filter((p) => !p.pmid || !p.doi || !p.epmc_id);
     if (!todo.length) { out.textContent = 'Every paper already has its identifiers.'; return; }
-    out.innerHTML = `Looking up ${todo.length} papers… <progress max="${todo.length}" value="0"></progress>`;
-    const found = await resolveIds(todo, { onProgress: (d) => { const pr = out.querySelector('progress'); if (pr) pr.value = d; } });
+    out.innerHTML = `Looking up ${todo.length} papers (saved as it goes; Europe PMC is asked a few papers at a time)… <progress max="${todo.length}" value="0"></progress>`;
     const taken = { doi: new Set(lib.map((p) => p.doi).filter(Boolean)), pmid: new Set(lib.map((p) => p.pmid).filter(Boolean).map(String)) };
     const n = { pmid: 0, doi: 0, epmc: 0, preprints: 0, failed: 0, none: 0 };
-    for (let i = 0; i < todo.length; i++) {
-      if (!found[i]) { n.none++; continue; }
-      if (found[i].preprint) n.preprints++;
-      const patch = fillIds(todo[i], found[i], taken);
-      if (!Object.keys(patch).length) continue;
-      const { error } = await sb.from('papers').update(patch).eq('id', todo[i].id);
-      if (error) { n.failed++; continue; }
-      if (patch.pmid) { n.pmid++; taken.pmid.add(patch.pmid); }
-      if (patch.doi) { n.doi++; taken.doi.add(patch.doi); }
-      if (patch.epmc_id) n.epmc++;
-    }
+    const savedIdx = new Set();
+    let found = null;
+    // save each batch as soon as it is resolved (resolveIds passes its in-progress results)
+    const saveBatch = async (indices, partial) => {
+      if (partial) found = partial;
+      for (const i of indices) {
+        if (savedIdx.has(i) || !found?.[i]) continue;
+        savedIdx.add(i);
+        if (found[i].preprint) n.preprints++;
+        const patch = fillIds(todo[i], found[i], taken);
+        if (!Object.keys(patch).length) continue;
+        const { error } = await sb.from('papers').update(patch).eq('id', todo[i].id);
+        if (error) { n.failed++; continue; }
+        if (patch.pmid) { n.pmid++; taken.pmid.add(patch.pmid); }
+        if (patch.doi) { n.doi++; taken.doi.add(patch.doi); }
+        if (patch.epmc_id) n.epmc++;
+      }
+    };
+    found = await resolveIds(todo, {
+      onProgress: (d) => { const pr = out.querySelector('progress'); if (pr) pr.value = d; },
+      onBatch: (indices, partial) => saveBatch(indices, partial),
+    });
+    await saveBatch(found.map((_, i) => i));   // anything not yet saved
+    n.none = found.filter((x, i) => !x && !found.failed.has(i)).length;
+    const unchecked = found.failed.size;
     out.innerHTML = `Done: <b>${n.pmid}</b> PMIDs, <b>${n.doi}</b> DOIs and ${n.epmc} Europe PMC IDs added.
-      ${n.preprints ? `${n.preprints} are preprints (no PMID exists). ` : ''}${n.none ? `${n.none} papers were not found in Europe PMC (books, very new or non-biomedical papers). ` : ''}${n.failed ? `${n.failed} could not be saved.` : ''}`;
-    toast('Identifiers updated', 'ok');
-  } catch (err) { fail(err, 'Europe PMC'); out.textContent = ''; }
+      ${n.preprints ? `${n.preprints} are preprints (no PMID exists). ` : ''}${n.none ? `${n.none} papers were not found (books, very new or non-biomedical papers). ` : ''}
+      ${unchecked ? `<b>${unchecked} could not be checked because Europe PMC and PubMed were busy: click again later to finish them.</b> ` : ''}${n.failed ? `${n.failed} could not be saved.` : ''}`;
+    toast(unchecked ? 'Identifiers partly updated; run again later for the rest' : 'Identifiers updated', unchecked ? 'info' : 'ok', 6000);
+  } catch (err) { fail(err, 'Identifier update'); out.textContent = ''; }
   finally { btn.disabled = false; }
 }

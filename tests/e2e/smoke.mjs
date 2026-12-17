@@ -60,7 +60,21 @@ const oaMeta = (id, title) => ({ id: `https://openalex.org/${id}`, doi: `https:/
 await page.route('https://api.openalex.org/**', (route) => {
   const u = decodeURIComponent(route.request().url());
   let body;
-  if (u.includes('group_by=authorships.author.id')) body = { group_by: [{ key: 'https://openalex.org/APS', key_display_name: 'Sam Spatial', count: 41 }, { key: 'https://openalex.org/A77', key_display_name: 'Lee Leader', count: 55 }] };
+  if (u.includes('abstract_inverted_index')) {   // literature baseline sample
+    const inv = (t) => { const o = {}; t.split(' ').forEach((w, i) => { (o[w] ||= []).push(i); }); return o; };
+    const W = (i, title, abs, cited, year, author, extra = {}) => ({ id: `https://openalex.org/WB${i}`, display_name: title, publication_year: year, cited_by_count: cited,
+      abstract_inverted_index: inv(abs), primary_location: { source: { display_name: 'Nature' } }, referenced_works: [], related_works: [], ids: {}, keywords: [], mesh: [],
+      topics: [{ id: 'https://openalex.org/T200', display_name: 'Spatial tumour ecology', score: 0.9, subfield: { display_name: 'Oncology' }, field: { display_name: 'Medicine' } }],
+      authorships: [{ author: { id: 'https://openalex.org/AX' + i, display_name: 'Junior ' + i }, author_position: 'first', institutions: [] },
+        { author: { id: `https://openalex.org/${author[0]}`, display_name: author[1] }, author_position: 'last', institutions: [{ id: 'https://openalex.org/I9', display_name: 'Broad Institute', country_code: 'US' }] }], ...extra });
+    body = { meta: { count: 5000 }, results: [
+      W(1, 'Xenium maps immune niches', 'We used Xenium on 40 tumours. How immune niches form remains unclear.', 900, 2019, ['A77', 'Lee Leader']),
+      W(2, 'Organoid co-culture of niches', 'Organoids reveal niche signals. Little is known about fibroblast niche memory.', 300, 2021, ['A77', 'Lee Leader']),
+      W(3, 'CODEX atlas of stroma', 'CODEX imaging of stroma in 100 tumours.', 120, 2022, ['APS', 'Sam Spatial']),
+      W(4, 'Lineage tracing in niches', 'Lineage tracing shows niche origin. Further studies are needed.', 40, 2023, ['A78', 'Kim Other']),
+      W(5, 'Spatial atlas of PDAC', 'Already in the library.', 50, 2024, ['APS', 'Sam Spatial'], { doi: 'https://doi.org/10.1000/b' }),
+    ] };
+  } else if (u.includes('group_by=authorships.author.id')) body = { group_by: [{ key: 'https://openalex.org/APS', key_display_name: 'Sam Spatial', count: 41 }, { key: 'https://openalex.org/A77', key_display_name: 'Lee Leader', count: 55 }] };
   else if (u.includes('group_by=authorships.institutions.id')) body = { group_by: [{ key: 'https://openalex.org/I9', key_display_name: 'Broad Institute', count: 120 }] };
   else if (u.includes('group_by=')) body = { group_by: [{ key: '2021', count: u.includes('primary_topic') ? 50 : 1e6 }, { key: '2024', count: u.includes('primary_topic') ? 90 : 1.1e6 }] };
   else if (u.includes('filter=openalex:')) body = { results: ['W7', 'W8', 'W9', 'W80'].filter((w) => u.includes(w)).map((w) => oaMeta(w, `Landmark method ${w}`)) };
@@ -554,6 +568,30 @@ try {
   await page.click('[data-tab=whitespace]');
   await page.waitForSelector('#ws-level');
   ok('analyze: people & labs, glossary, datasets (GEO), clinical trials, white space');
+
+  // literature baseline comparison
+  await page.click('.base-bar summary');
+  await page.selectOption('#bl-form [name=size]', '200');
+  await page.click('#bl-form button.primary');
+  await page.waitForSelector('.base-bar .pill:has-text("on: 5 papers, random sample of 5,000")');
+  await page.click('[data-tab=papers]');
+  await page.waitForSelector('#atab h3:has-text("Library vs literature")');
+  await page.waitForSelector('#atab p:has-text("Your library contains 1 of the 5 baseline papers")');
+  await page.click('[data-tab=tech]');
+  await page.click('.subtabs a[data-view=classes]');
+  await page.waitForSelector('.tech-tbl th:has-text("Literature")');
+  await page.waitForSelector('.tech-row:has-text("Spatial transcriptomics") td:has-text("%")');
+  await page.click('[data-tab=questions]');
+  await page.waitForSelector('#atab h3:has-text("Gaps raised in the literature sample")');
+  await page.click('[data-tab=milestones]');
+  await page.waitForSelector('#atab h3:has-text("Literature milestones not in your library")');
+  await page.click('#atab li:has-text("Xenium maps immune niches") [data-badd]');
+  await page.waitForSelector('#atab li:has-text("Xenium maps immune niches") a:has-text("Added")');
+  await page.click('[data-tab=people]');
+  await page.waitForSelector('#atab tr:has-text("Lee Leader") .pill:has-text("not in your papers")');
+  await page.waitForSelector('#atab tr:has-text("Sam Spatial") .pill:has-text("in your papers")');
+  await shot('baseline-people');
+  ok('literature baseline: bias overview, technologies, gaps, milestones (add), people');
 
   // ---- Weekly digest (synced from preprint-digest) with field alerts
   await page.evaluate(() => {
