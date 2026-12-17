@@ -213,6 +213,8 @@ alter table public.papers add column if not exists cited_by_count  int;
 alter table public.papers add column if not exists oa_topics       text[];
 alter table public.papers add column if not exists enriched_at     timestamptz;
 alter table public.papers add column if not exists oa_meta         jsonb;    -- {year, topics[], authors[], related[]} from OpenAlex
+alter table public.papers add column if not exists pmcid           text;     -- PubMed Central ID, e.g. PMC1234567
+alter table public.papers add column if not exists epmc_id         text;     -- Europe PMC record, e.g. MED:123 or PPR:PPR456 (preprints)
 create index if not exists papers_openalex_idx on public.papers (openalex_id);
 
 create table if not exists public.paper_links (

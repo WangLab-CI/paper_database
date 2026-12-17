@@ -6,7 +6,7 @@ export const normTitle = (t) => (t || '').toLowerCase().replace(/[^a-z0-9]/g, ''
 const ID_KEYS = ['doi', 'pmid', 'arxiv_id'];
 
 // Fields copied from the file into an existing paper only when the existing value is empty.
-export const FILLABLE = ['abstract', 'doi', 'pmid', 'arxiv_id', 'journal', 'year', 'authors', 'url', 'bibtex_key'];
+export const FILLABLE = ['abstract', 'doi', 'pmid', 'pmcid', 'epmc_id', 'arxiv_id', 'journal', 'year', 'authors', 'url', 'bibtex_key'];
 
 // Returns one entry per file record:
 //   { rec, status: 'new' }                              → will be inserted

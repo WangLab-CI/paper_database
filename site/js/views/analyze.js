@@ -11,6 +11,7 @@ import { epmcUrl } from '../products-lib.js';
 import { authorStats, whiteSpace, findAbbreviations, entrezQuery, trialsQuery, trialSummary } from '../fieldtools.js';
 import { labelsOf } from '../insights-data.js';
 import { shortOa } from '../links.js';
+import { minedAccessions, accessionLink } from '../idresolve.js';
 
 const TABS = [
   ['Learn the field', [['papers', 'Papers'], ['tech', 'Enabling technologies'], ['questions', 'Open questions'], ['milestones', 'Milestones'], ['people', 'People & labs'], ['glossary', 'Glossary']]],
@@ -27,7 +28,7 @@ let field = null;         // saved field being edited, if any
 
 export async function analyzeView(root, { params }) {
   const [papers, projectLinks, projects, products, links, fields, tags] = await Promise.all([
-    fetchAll('papers', 'id,title,authors,year,journal,abstract,tags,doi,pmid,openalex_id,refs,cited_by_count,oa_meta'),
+    fetchAll('papers', 'id,title,authors,year,journal,abstract,tags,doi,pmid,pmcid,epmc_id,openalex_id,refs,cited_by_count,oa_meta'),
     fetchAll('project_papers', 'project_id,paper_id'),
     sb.from('projects').select('id,title,status').order('title').then(check),
     sb.from('products').select('name,vendor,aliases,category').then(check).catch(() => []),
@@ -562,11 +563,18 @@ const geoRow = (d, papersByPmid) => {
 function datasetsTab(el, set) {
   const pmids = set.map((p) => p.pmid).filter(Boolean);
   const papersByPmid = new Map(set.filter((p) => p.pmid).map((p) => [String(p.pmid), p]));
+  const artOf = (p) => p.epmc_id || (p.pmid ? `MED:${p.pmid}` : p.pmcid ? `PMC:${p.pmcid}` : null);
+  const artIds = set.map(artOf).filter(Boolean);
+  const paperByArt = new Map(set.filter(artOf).map((p) => [artOf(p), p]));
   el.innerHTML = `
     <p class="muted small">Public datasets you could re-analyse, from NCBI GEO (functional genomics: RNA-seq, single-cell, ChIP/ATAC, methylation, many spatial studies).
       Search other repositories with the links below.</p>
-    <section><h3>Data from papers in this set <small class="muted">${pmids.length} papers with a PMID</small></h3>
-      ${pmids.length ? '<button class="small" id="ds-linked">Find their GEO series</button><ul class="list" id="ds-linked-out"></ul>' : '<p class="muted small">No PMIDs stored for these papers.</p>'}</section>
+    <section><h3>Data from papers in this set</h3>
+      <p class="small muted">${pmids.length} of ${set.length} papers have a PMID (needed for GEO links); ${artIds.length} have a Europe PMC record (used for accessions mined from
+        full texts, including preprints). Missing identifiers? <a href="#/import">Import → Complete missing identifiers in the library</a>.</p>
+      <div class="row wrap">${pmids.length ? '<button class="small" id="ds-linked">GEO series linked to these papers</button>' : ''}
+        ${artIds.length ? '<button class="small" id="ds-mined">Data accessions cited in their full texts</button>' : ''}</div>
+      <ul class="list" id="ds-linked-out"></ul><div id="ds-mined-out"></div></section>
     <section><h3>Search GEO for this field</h3>
       <form id="ds-form" class="xf"><label>Field terms<input name="q" value="${esc(fieldTerms())}" placeholder="e.g. ecDNA, glioblastoma"></label>
         <label>Data type (optional)<input name="t" placeholder='e.g. "single cell", spatial'></label>
@@ -594,6 +602,20 @@ function datasetsTab(el, set) {
       const ds = uids.size ? await geoSummaries([...uids]) : [];
       out.innerHTML = ds.map((d) => geoRow(d, papersByPmid)).join('') || '<li class="muted">No GEO series are linked to these papers.</li>';
     } catch (err) { out.innerHTML = `<li class="error">NCBI: ${esc(err.message)}</li>`; }
+  });
+  el.querySelector('#ds-mined')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    const out = el.querySelector('#ds-mined-out');
+    out.innerHTML = `<p class="loading">Asking Europe PMC about ${artIds.length} papers…</p>`;
+    try {
+      const m = await minedAccessions(artIds);
+      const rows = [...m].filter(([, accs]) => accs.length);
+      out.innerHTML = rows.length ? `<p class="small muted">Accession numbers that Europe PMC text-mined from the papers (data availability statements, methods);
+        a mention can also be someone else's dataset the paper re-used.</p>
+        <table class="tbl"><thead><tr><th>Paper</th><th>Data</th></tr></thead><tbody>${rows.map(([art, accs]) => { const p = paperByArt.get(art);
+          return `<tr><td>${p ? plink(p) : esc(art)}</td><td>${accs.map((a) => `<a target="_blank" rel="noopener" href="${esc(accessionLink(a.acc, a.db))}">${esc(a.acc)}</a> <span class="muted small">${esc(a.db)}</span>`).join(' · ')}</td></tr>`; }).join('')}</tbody></table>`
+        : '<p class="muted">Europe PMC found no data accession numbers in these papers (it can only mine open-access full texts and preprints).</p>';
+    } catch (err) { out.innerHTML = `<p class="error">Europe PMC: ${esc(err.message)}</p>`; }
   });
   el.querySelector('#ds-form').onsubmit = async (e) => {
     e.preventDefault();

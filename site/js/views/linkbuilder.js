@@ -15,12 +15,17 @@ export async function enrichPapers(papers, { refresh = false, topicTags = false 
   const todo = papers.filter((p) => needsEnrichment(p, refresh));
   if (!todo.length) return { papers, checked: 0, found: 0 };
   const recs = await fetchOpenAlex(todo, onProgress);
+  const takenPmids = new Set(papers.map((p) => p.pmid).filter(Boolean).map(String));
   const stamp = new Date().toISOString();
   const rows = todo.map((p) => {
     const r = recs.get(p.id);
     const row = { id: p.id, title: p.title, enriched_at: stamp };
     if (r) {
-      Object.assign(row, r);
+      const { found_ids: f, ...rest } = r;
+      Object.assign(row, rest);
+      // fill a missing PMID / PMC ID from OpenAlex, unless another paper already has that PMID
+      if (!p.pmid && f?.pmid && !takenPmids.has(f.pmid)) { row.pmid = f.pmid; takenPmids.add(f.pmid); }
+      if (!p.pmcid && f?.pmcid) row.pmcid = f.pmcid;
       if (topicTags && !(p.tags || []).length && r.oa_topics[0]) row.tags = [r.oa_topics[0].toLowerCase()];
     }
     return row;
@@ -71,7 +76,7 @@ export async function renderLinkBuilder(el) {
     const say = (html) => { status.innerHTML = html; };
     try {
       say('<p class="loading">Loading library…</p>');
-      let papers = await fetchAll('papers', 'id,title,abstract,doi,pmid,tags,openalex_id,refs,enriched_at,oa_meta');
+      let papers = await fetchAll('papers', 'id,title,abstract,doi,pmid,pmcid,tags,openalex_id,refs,enriched_at,oa_meta');
 
       // 1. OpenAlex enrichment
       const todoN = papers.filter((p) => needsEnrichment(p, form.refresh.checked)).length;

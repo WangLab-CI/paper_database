@@ -32,7 +32,7 @@ let cache = null;   // papers for this page visit
 
 export async function insightsView(root, { params }) {
   const tab = params.tab || 'trends';
-  cache = await fetchAll('papers', 'id,title,authors,year,journal,doi,pmid,tags,openalex_id,refs,enriched_at,oa_meta');
+  cache = await fetchAll('papers', 'id,title,authors,year,journal,doi,pmid,pmcid,tags,openalex_id,refs,enriched_at,oa_meta');
   const withMeta = cache.filter((p) => p.oa_meta).length;
   const pending = cache.filter((p) => needsEnrichment(p)).length;
 

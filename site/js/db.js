@@ -7,7 +7,7 @@ export const sb = configured ? createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_
 
 export const state = { user: null, profile: null, profiles: new Map() };
 
-export const PAPER_COLS = 'id,title,authors,journal,year,abstract,doi,pmid,arxiv_id,url,pdf_url,bibtex_key,entry_type,tags,added_by,created_at,updated_at';
+export const PAPER_COLS = 'id,title,authors,journal,year,abstract,doi,pmid,pmcid,epmc_id,arxiv_id,url,pdf_url,bibtex_key,entry_type,tags,added_by,created_at,updated_at';
 
 export function check({ data, error, count }) {
   if (error) throw error;
@@ -54,7 +54,7 @@ export async function findExisting(p) {
 
 export function cleanPaper(p) {
   const out = {};
-  for (const k of ['title', 'authors', 'journal', 'year', 'abstract', 'doi', 'pmid', 'arxiv_id', 'url', 'pdf_url', 'bibtex_key', 'entry_type', 'tags']) {
+  for (const k of ['title', 'authors', 'journal', 'year', 'abstract', 'doi', 'pmid', 'pmcid', 'epmc_id', 'arxiv_id', 'url', 'pdf_url', 'bibtex_key', 'entry_type', 'tags']) {
     let v = p[k];
     if (typeof v === 'string') v = v.trim();
     out[k] = v === '' || v === undefined ? null : v;

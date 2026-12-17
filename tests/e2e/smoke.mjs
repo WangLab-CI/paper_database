@@ -105,6 +105,14 @@ await page.route('https://clinicaltrials.gov/api/**', (route) => {
 // Fake Europe PMC (technology tracking)
 await page.route('https://www.ebi.ac.uk/europepmc/**', (route) => {
   const u = decodeURIComponent(route.request().url());
+  if (u.includes('annotations_api')) {
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify(u.includes('MED:30000006') ? [{ source: 'MED', extId: '30000006', annotations: [{ exact: 'GSE999999', tags: [{ name: 'GSE999999', uri: 'http://identifiers.org/geo/GSE999999' }] }] }] : []) });
+  }
+  if (u.includes('DOI:"10.5555/needs-pmid"')) {
+    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: JSON.stringify({ hitCount: 1, resultList: { result: [{ id: '39999999', source: 'MED', pmid: '39999999', pmcid: 'PMC777', doi: '10.5555/needs-pmid', title: 'Needs a PMID', pubYear: '2023' }] } }) });
+  }
   // platform × field counts (pageSize=1 with a platform query): MERFISH-heavy neuroscience, Xenium/Visium-heavy cancer
   if (/pageSize=1(&|$)/.test(u) && u.includes('FIRST_PDATE') && !u.includes('PUB_YEAR')) {
     const base = u.includes('"MERFISH"') ? 100 : u.includes('"Xenium"') ? 150 : u.includes('"Visium HD"') ? 50 : u.includes('"Visium" NOT') ? 200 : 5;
@@ -194,14 +202,22 @@ try {
   await page.setInputFiles('#file', { name: 'lib.bib', mimeType: 'text/plain', buffer: Buffer.from(
     `@article{a, title={TP53 loss drives organoid fitness}, doi={10.1000/a}, year=2021}
      @article{b, title={New paper on CAR-T}, author={Wang, G and Li, X}, journal={Science}, year={2025}, keywords={car-t, immunotherapy}, doi={10.9999/new}}
-     @article{c, title={Another with organoids}, author={Kim, H}, year={2022}, keywords={organoids}}`) });
+     @article{c, title={Another with organoids}, author={Kim, H}, year={2022}, keywords={organoids}}
+     @article{d, title={Needs a PMID}, author={Roe, J}, year={2023}, doi={10.5555/needs-pmid}}`) });
   await page.waitForSelector('#go');
   const summary = await page.locator('#bulk-out p').first().innerText();
-  if (!/3 references parsed · 2 new/.test(summary.replace(/\s+/g, ' '))) throw new Error('bad import summary: ' + summary);
+  if (!/4 references parsed · 3 new/.test(summary.replace(/\s+/g, ' '))) throw new Error('bad import summary: ' + summary);
+  const cov = (await page.locator('#bulk-out p:has-text("Identifiers in the file")').innerText()).replace(/\s+/g, ' ');
+  if (!/3 with DOI · 0 with PMID · 1 with neither/.test(cov)) throw new Error('coverage: ' + cov);
   await page.fill('#bulk-opts [name=tags]', 'zotero');
   await page.click('#go');
   await page.waitForSelector('#bulk-out .import-report');
-  ok('BibTeX bulk import with duplicate matching');
+  await page.waitForSelector('.import-report:has-text("Identifiers completed: 1 PMIDs")');
+  const filled = await page.evaluate(() => window.__MOCK_DB__.papers.find((p) => p.doi === '10.5555/needs-pmid'));
+  if (filled.pmid !== '39999999' || filled.pmcid !== 'PMC777' || filled.epmc_id !== 'MED:39999999') throw new Error('ids not completed: ' + JSON.stringify(filled));
+  await page.click('#ids-go');
+  await page.waitForSelector('#ids-out:has-text("Done:")');
+  ok('BibTeX bulk import with duplicate matching; identifiers completed from Europe PMC');
 
   // import into a project: existing papers are matched, tagged, filled and linked
   await go('#/projects');
@@ -239,7 +255,7 @@ try {
   ok('build links: citation + shared-reference links from OpenAlex');
 
   await go('#/papers?tag=zotero');
-  if ((await page.locator('.paper-row').count()) !== 3) throw new Error('imported + matched papers not tagged');
+  if ((await page.locator('.paper-row').count()) !== 4) throw new Error('imported + matched papers not tagged');
   ok('bulk tag applied to new and already-present papers');
 
   await go('#/papers?q=TP53');
@@ -525,6 +541,8 @@ try {
   await page.click('[data-tab=datasets]');
   await page.click('#ds-linked');
   await page.waitForSelector('#ds-linked-out li:has-text("GSE111111"):has-text("Spatial niches in PDAC")');
+  await page.click('#ds-mined');
+  await page.waitForSelector('#ds-mined-out tr:has-text("CODEX imaging of tumours") a:has-text("GSE999999")');
   await page.click('#ds-form button.primary');
   await page.waitForSelector('#ds-out li:has-text("GSE222222")');
   await page.click('[data-tab=clinical]');

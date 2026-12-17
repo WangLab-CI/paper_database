@@ -126,6 +126,8 @@ export async function paperView(root, { id }) {
         ${paper.doi ? `<a target="_blank" rel="noopener" href="https://doi.org/${esc(paper.doi)}">DOI: ${esc(paper.doi)}</a>` : ''}
         ${paper.pmid ? `<a target="_blank" rel="noopener" href="https://pubmed.ncbi.nlm.nih.gov/${esc(paper.pmid)}/">PubMed ${esc(paper.pmid)}</a>` : ''}
         ${paper.arxiv_id ? `<a target="_blank" rel="noopener" href="https://arxiv.org/abs/${esc(paper.arxiv_id)}">arXiv ${esc(paper.arxiv_id)}</a>` : ''}
+        ${paper.pmcid ? `<a target="_blank" rel="noopener" href="https://pmc.ncbi.nlm.nih.gov/articles/${esc(paper.pmcid)}/">${esc(paper.pmcid)} (full text)</a>` : ''}
+        ${paper.epmc_id ? `<a target="_blank" rel="noopener" href="https://europepmc.org/article/${esc(paper.epmc_id.replace(':', '/'))}">Europe PMC</a>` : ''}
         ${paper.pdf_url ? `<a target="_blank" rel="noopener" href="${esc(paper.pdf_url)}">PDF</a>` : ''}
         ${paper.url && !paper.doi ? `<a target="_blank" rel="noopener" href="${esc(paper.url)}">Link</a>` : ''}
         ${paper.openalex_id ? `<a target="_blank" rel="noopener" href="https://openalex.org/${esc(paper.openalex_id)}">OpenAlex</a>

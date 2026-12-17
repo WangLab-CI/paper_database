@@ -5,6 +5,7 @@ import { parseReferences } from '../bibtex.js';
 import { paperFormHtml, readPaperForm } from './papers.js';
 import { modal } from '../ui.js';
 import { planImport, mergePatch, FILLABLE } from '../importplan.js';
+import { resolveIds, fillIds } from '../idresolve.js';
 import { renderLinkBuilder } from './linkbuilder.js';
 import { resolveInput } from './addbylink.js';
 
@@ -40,8 +41,15 @@ export async function importView(root, { params }) {
       <input type="file" id="file" accept=".bib,.bibtex,.ris,.txt">
       <div id="bulk-out"></div>
     </section>
+    <section class="card" id="id-repair">
+      <h2>Complete missing identifiers in the library</h2>
+      <p class="muted small">Looks up every paper missing a PMID, DOI or Europe PMC ID in Europe PMC (by DOI, PMID, or exact title + year) and fills the gaps.
+        Nothing is overwritten. PMIDs let the Datasets tool find linked GEO series; Europe PMC IDs let it find data accessions mined from full texts, including preprints.</p>
+      <button id="ids-go">Check the library</button> <span id="ids-out" class="small"></span>
+    </section>
     <section class="card" id="link-builder"></section>`;
   renderLinkBuilder(root.querySelector('#link-builder'));
+  root.querySelector('#ids-go').onclick = (e) => repairIds(e.target, root.querySelector('#ids-out'));
 
   // ---------------------------------------------- single lookup
   const out = root.querySelector('#lookup-out');
@@ -110,8 +118,12 @@ export async function importView(root, { params }) {
         : x.status === 'existing' ? `<a class="pill ex" href="#/paper/${x.existing.id}" target="_blank" title="matched by ${x.matchedBy}">in library</a>`
           : '<span class="pill rep" title="appears earlier in this file">repeat</span>');
       const defaultProject = params.project || '';
+      const live = plan.filter((x) => x.status !== 'repeat').map((x) => x.rec);
+      const cov = { doi: live.filter((r) => r.doi).length, pmid: live.filter((r) => r.pmid).length, none: live.filter((r) => !r.doi && !r.pmid && !r.arxiv_id).length };
       bo.innerHTML = `
         <p><b>${recs.length}</b> references parsed · <b>${nNew}</b> new · <b>${nEx}</b> already in library${nRep ? ` · <span class="muted">${nRep} repeated within the file</span>` : ''}</p>
+        <p class="small">Identifiers in the file: <b>${cov.doi}</b> with DOI · <b>${cov.pmid}</b> with PMID · <b>${cov.none}</b> with neither.
+          ${cov.pmid < live.length ? '<span class="muted">PMIDs link papers to GEO datasets and PubMed; tick “Complete missing identifiers” below to look them up.</span>' : ''}</p>
         <div class="hm-wrap" style="max-height:340px;overflow:auto"><table class="tbl"><thead><tr><th></th><th>Title</th><th>Authors</th><th>Year</th><th>IDs</th><th>File keywords</th></tr></thead><tbody>
           ${plan.slice(0, 300).map((x) => `<tr><td>${statusCell(x)}</td><td>${esc(x.rec.title)}</td><td>${esc(authorsShort(x.rec.authors, 2))}</td><td>${x.rec.year || ''}</td>
             <td class="small">${x.rec.doi ? 'DOI ' : ''}${x.rec.pmid ? 'PMID ' : ''}${x.rec.arxiv_id ? 'arXiv' : ''}</td><td class="small">${esc((x.rec.tags || []).join(', '))}</td></tr>`).join('')}
@@ -138,6 +150,8 @@ export async function importView(root, { params }) {
           <fieldset><legend>Existing papers</legend>
             <label class="row"><input type="checkbox" name="fill" checked> Fill in empty fields (abstract, DOI, PMID, journal, year, authors…) from the file. Existing values are never overwritten.</label>
           </fieldset>
+          <label class="row"><input type="checkbox" name="ids" checked> Complete missing identifiers from Europe PMC: PMID and PMC ID from the DOI, DOI from the PMID,
+            and both from an exact title + year match when a paper has neither (preprints get their Europe PMC ID; they have no PMID)</label>
           <label class="row"><input type="checkbox" name="enrich"> Fetch missing abstracts for new papers from Europe PMC (slower: ~3 papers/s)</label>
           <div class="row end"><button class="primary" id="go">Import ${nNew} new · update ${nEx} existing</button></div>
           <progress id="prog" max="${nNew + nEx}" value="0" hidden></progress>
@@ -152,8 +166,27 @@ export async function importView(root, { params }) {
         const prog = form.querySelector('#prog');
         prog.hidden = false;
         const extra = parseTags(form.tags.value);
-        const report = { inserted: 0, updated: 0, unchanged: 0, linked: 0, failed: [] };
+        const report = { inserted: 0, updated: 0, unchanged: 0, linked: 0, failed: [], ids: null };
         try {
+          // 0. complete identifiers (new papers, and matched papers whose library copy lacks them)
+          if (form.ids.checked) {
+            const targets = plan.filter((x) => x.status === 'new' || (x.status === 'existing' && (!x.existing.pmid || !x.existing.doi || !x.existing.epmc_id)));
+            const taken = { doi: new Set(existing.map((p) => p.doi).filter(Boolean)), pmid: new Set(existing.map((p) => p.pmid).filter(Boolean).map(String)) };
+            const ids = { pmid: 0, doi: 0, epmc: 0, preprints: 0 };
+            const found = await resolveIds(targets.map((x) => ({ doi: x.rec.doi || x.existing?.doi, pmid: x.rec.pmid || x.existing?.pmid, title: x.rec.title, year: x.rec.year })),
+              { onProgress: (d, t) => { prog.max = t; prog.value = d; } });
+            targets.forEach((x, i) => {
+              const own = x.existing || {};
+              const patch = fillIds({ ...x.rec, pmid: x.rec.pmid || own.pmid, doi: x.rec.doi || own.doi, epmc_id: x.rec.epmc_id || own.epmc_id }, found[i], taken);
+              Object.assign(x.rec, patch);
+              if (patch.pmid) { ids.pmid++; taken.pmid.add(patch.pmid); }
+              if (patch.doi) { ids.doi++; taken.doi.add(patch.doi); }
+              if (patch.epmc_id) ids.epmc++;
+              if (found[i]?.preprint) ids.preprints++;
+            });
+            report.ids = ids;
+            prog.max = nNew + nEx;
+          }
           // 1. optional abstract enrichment for new papers
           const fresh = plan.filter((x) => x.status === 'new').map((x) => x.rec);
           if (form.enrich.checked) {
@@ -224,6 +257,7 @@ export async function importView(root, { params }) {
           }
           toast(`Import done: ${report.inserted} new, ${report.updated} updated`, 'ok', 6000);
           form.insertAdjacentHTML('afterend', `<div class="ok import-report">
+            ${report.ids ? `<p class="small">Identifiers completed: <b>${report.ids.pmid}</b> PMIDs · <b>${report.ids.doi}</b> DOIs · ${report.ids.epmc} Europe PMC IDs${report.ids.preprints ? ` (${report.ids.preprints} preprints, which have no PMID)` : ''}.</p>` : ''}
             <p><b>${report.inserted}</b> new papers added · <b>${report.updated}</b> existing papers updated · ${report.unchanged} already up to date
               ${projectId ? ` · <b>${report.linked}</b> papers linked to <a href="#/project/${projectId}?tab=papers">the project →</a>` : ''}</p>
             ${report.failed.length ? `<details class="error"><summary>${report.failed.length} problems</summary><ul class="small">${report.failed.map((f) => `<li>${esc(f)}</li>`).join('')}</ul></details>` : ''}
@@ -259,4 +293,32 @@ function showEditor(container, rec, tagNames, onSaved) {
       if (onSaved) onSaved(row); else location.hash = `#/paper/${row.id}`;
     } catch (err) { fail(err, 'Save'); }
   };
+}
+
+async function repairIds(btn, out) {
+  btn.disabled = true;
+  try {
+    const lib = await fetchAll('papers', 'id,title,year,doi,pmid,pmcid,epmc_id,arxiv_id');
+    const todo = lib.filter((p) => !p.pmid || !p.doi || !p.epmc_id);
+    if (!todo.length) { out.textContent = 'Every paper already has its identifiers.'; return; }
+    out.innerHTML = `Looking up ${todo.length} papers… <progress max="${todo.length}" value="0"></progress>`;
+    const found = await resolveIds(todo, { onProgress: (d) => { const pr = out.querySelector('progress'); if (pr) pr.value = d; } });
+    const taken = { doi: new Set(lib.map((p) => p.doi).filter(Boolean)), pmid: new Set(lib.map((p) => p.pmid).filter(Boolean).map(String)) };
+    const n = { pmid: 0, doi: 0, epmc: 0, preprints: 0, failed: 0, none: 0 };
+    for (let i = 0; i < todo.length; i++) {
+      if (!found[i]) { n.none++; continue; }
+      if (found[i].preprint) n.preprints++;
+      const patch = fillIds(todo[i], found[i], taken);
+      if (!Object.keys(patch).length) continue;
+      const { error } = await sb.from('papers').update(patch).eq('id', todo[i].id);
+      if (error) { n.failed++; continue; }
+      if (patch.pmid) { n.pmid++; taken.pmid.add(patch.pmid); }
+      if (patch.doi) { n.doi++; taken.doi.add(patch.doi); }
+      if (patch.epmc_id) n.epmc++;
+    }
+    out.innerHTML = `Done: <b>${n.pmid}</b> PMIDs, <b>${n.doi}</b> DOIs and ${n.epmc} Europe PMC IDs added.
+      ${n.preprints ? `${n.preprints} are preprints (no PMID exists). ` : ''}${n.none ? `${n.none} papers were not found in Europe PMC (books, very new or non-biomedical papers). ` : ''}${n.failed ? `${n.failed} could not be saved.` : ''}`;
+    toast('Identifiers updated', 'ok');
+  } catch (err) { fail(err, 'Europe PMC'); out.textContent = ''; }
+  finally { btn.disabled = false; }
 }

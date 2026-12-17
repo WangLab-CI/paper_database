@@ -29,7 +29,10 @@ function compactAuthors(auths = []) {
 }
 
 export function oaRecord(w) {
+  const num = (u) => (u ? String(u).replace(/\D/g, '') || null : null);
   return {
+    // identifiers OpenAlex knows; applied only where the paper has none (see enrichPapers)
+    found_ids: { pmid: num(w.ids?.pmid), pmcid: w.ids?.pmcid ? `PMC${num(w.ids.pmcid)}` : null },
     openalex_id: shortOa(w.id),
     refs: (w.referenced_works || []).map(shortOa),
     cited_by_count: w.cited_by_count ?? null,

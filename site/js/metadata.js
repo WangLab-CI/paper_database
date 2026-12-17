@@ -32,6 +32,8 @@ async function getJSON(url) {
 
 function fromEpmc(r) {
   return {
+    pmcid: r.pmcid || null,
+    epmc_id: r.source && r.id ? `${r.source}:${r.id}` : null,
     title: (r.title || '').replace(/\.$/, ''),
     authors: (r.authorList?.author || [])
       .map((a) => (a.lastName ? `${a.lastName}, ${a.firstName || a.initials || ''}`.trim() : a.collectiveName))
@@ -102,6 +104,8 @@ export async function fetchByDoi(doi) {
     if (hit) {
       const e = fromEpmc(hit);
       rec.pmid = e.pmid;
+      rec.pmcid = e.pmcid;
+      rec.epmc_id = e.epmc_id;
       rec.abstract = rec.abstract || e.abstract;
       rec.pdf_url = e.pdf_url;
       rec.tags = e.tags;
