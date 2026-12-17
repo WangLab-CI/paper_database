@@ -60,7 +60,9 @@ const oaMeta = (id, title) => ({ id: `https://openalex.org/${id}`, doi: `https:/
 await page.route('https://api.openalex.org/**', (route) => {
   const u = decodeURIComponent(route.request().url());
   let body;
-  if (u.includes('group_by=')) body = { group_by: [{ key: '2021', count: u.includes('primary_topic') ? 50 : 1e6 }, { key: '2024', count: u.includes('primary_topic') ? 90 : 1.1e6 }] };
+  if (u.includes('group_by=authorships.author.id')) body = { group_by: [{ key: 'https://openalex.org/APS', key_display_name: 'Sam Spatial', count: 41 }, { key: 'https://openalex.org/A77', key_display_name: 'Lee Leader', count: 55 }] };
+  else if (u.includes('group_by=authorships.institutions.id')) body = { group_by: [{ key: 'https://openalex.org/I9', key_display_name: 'Broad Institute', count: 120 }] };
+  else if (u.includes('group_by=')) body = { group_by: [{ key: '2021', count: u.includes('primary_topic') ? 50 : 1e6 }, { key: '2024', count: u.includes('primary_topic') ? 90 : 1.1e6 }] };
   else if (u.includes('filter=openalex:')) body = { results: ['W7', 'W8', 'W9', 'W80'].filter((w) => u.includes(w)).map((w) => oaMeta(w, `Landmark method ${w}`)) };
   else if (u.includes('filter=cites:')) body = { results: [{ ...oaMeta('W60', 'New work citing both'), publication_year: 2026, referenced_works: ['https://openalex.org/W1', 'https://openalex.org/W2'] }] };
   else body = { results: Object.entries(OAW).filter(([d]) => u.includes(d)).map(([, w]) => w) };
@@ -81,6 +83,24 @@ await page.route('https://api.crossref.org/**', (route) => {
   else if (u.includes('query.bibliographic=')) body = { message: { items: [crWork('10.1093/nar/gkad999')] } };
   else { const doi = Object.keys(CR).find((d) => u.toLowerCase().includes(d)); body = doi ? { message: crWork(doi) } : null; }
   route.fulfill({ status: body ? 200 : 404, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body || {}) });
+});
+// Fake NCBI E-utilities (GEO) and ClinicalTrials.gov
+await page.route('https://eutils.ncbi.nlm.nih.gov/**', (route) => {
+  const u = decodeURIComponent(route.request().url());
+  const gse = (uid, acc, title, pm) => ({ uid, accession: acc, title, summary: 'Summary of ' + acc, taxon: 'Homo sapiens', gdstype: 'Expression profiling by high throughput sequencing', n_samples: 12, pdat: '2024/05/01', entrytype: 'GSE', pubmedids: pm });
+  let body;
+  if (u.includes('elink.fcgi')) body = { linksets: [{ linksetdbs: [{ links: ['200001'] }] }] };
+  else if (u.includes('esearch.fcgi')) body = { esearchresult: { count: '57', idlist: ['200002'] } };
+  else body = { result: { uids: u.includes('200001') ? ['200001'] : ['200002'],
+    200001: gse('200001', 'GSE111111', 'Spatial niches RNA-seq', ['30000005']), 200002: gse('200002', 'GSE222222', 'Tumour niche atlas', []) } };
+  route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify(body) });
+});
+await page.route('https://clinicaltrials.gov/api/**', (route) => {
+  const st = (id, phase, status, sponsor, intr) => ({ protocolSection: { identificationModule: { nctId: id, briefTitle: 'Trial ' + id }, statusModule: { overallStatus: status, startDateStruct: { date: '2025-01' } },
+    designModule: { phases: phase, enrollmentInfo: { count: 40 } }, sponsorCollaboratorsModule: { leadSponsor: { name: sponsor } }, conditionsModule: { conditions: ['Pancreatic cancer'] },
+    armsInterventionsModule: { interventions: [{ name: intr }] } } });
+  route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' },
+    body: JSON.stringify({ totalCount: 2, studies: [st('NCT01', ['PHASE2'], 'RECRUITING', 'Cancer Research UK', 'olaparib'), st('NCT02', ['PHASE1'], 'COMPLETED', 'Pharma X', 'olaparib')] }) });
 });
 // Fake Europe PMC (technology tracking)
 await page.route('https://www.ebi.ac.uk/europepmc/**', (route) => {
@@ -405,9 +425,12 @@ try {
   await page.evaluate(() => {
     const D = window.__MOCK_DB__, id = (i) => '00000000-0000-4000-8000-0000000000' + String(10 + i);
     const mk = (i, year, title, abstract, cited, refs, topic) => ({ id: id(i), title, abstract, authors: 'Author' + i + ', A', journal: 'J', year, tags: [],
-      doi: null, pmid: null, arxiv_id: null, url: null, pdf_url: null, bibtex_key: null, entry_type: 'article', added_by: D.profiles[0].id,
+      doi: null, arxiv_id: null, url: null, pdf_url: null, bibtex_key: null, entry_type: 'article', added_by: D.profiles[0].id,
       created_at: new Date().toISOString(), updated_at: new Date().toISOString(), openalex_id: 'WA' + i, refs, cited_by_count: cited,
-      oa_meta: { v: 2, year, topics: [{ name: topic }], keywords: [], mesh: [], authors: [] } });
+      pmid: String(30000000 + i),
+      oa_meta: { v: 2, year, topics: [{ id: topic.startsWith('T') ? 'T100' : 'T200', name: topic }], keywords: [], mesh: [],
+        authors: [{ id: 'AF' + i, name: 'First ' + i, pos: 'first', inst: [{ id: 'I1', name: 'Cambridge', country: 'GB' }] },
+                  { id: topic.startsWith('T') ? 'APT' : 'APS', name: topic.startsWith('T') ? 'Pat Telomere' : 'Sam Spatial', pos: 'last', inst: [{ id: 'I2', name: 'Crick', country: 'GB' }] }] } });
     const T = 'Telomere maintenance in cancer', S = 'Spatial tumour ecology';
     D.papers.push(
       mk(1, 2012, 'Telomere crisis drives genome instability', 'Telomere crisis causes chromothripsis. How cells escape crisis remains unclear.', 900, [], T),
@@ -487,6 +510,32 @@ try {
   await shot('platforms-fields');
   await shot('analyze-tech');
   ok('analyze: keyword selection saved as field; pin open question; curate status');
+
+  // learning & direction tools on the saved field
+  await page.click('[data-tab=people]');
+  await page.waitForSelector('#atab table tr:has-text("Sam Spatial")');
+  await page.click('#pp-go');
+  await page.waitForSelector('#pp-out tr:has-text("Lee Leader")');
+  await page.waitForSelector('#pp-out tr:has-text("Sam Spatial") .pill:has-text("in your papers")');
+  await shot('people');
+  await page.click('[data-tab=glossary]');
+  await page.waitForSelector('#atab li:has-text("Spatial transcriptomics") [data-tech]');
+  await page.click('#atab li:has-text("Spatial transcriptomics") [data-tech]');
+  await page.waitForSelector('#atab tr:has-text("Spatial transcriptomics") td:has-text("this field")');
+  await page.click('[data-tab=datasets]');
+  await page.click('#ds-linked');
+  await page.waitForSelector('#ds-linked-out li:has-text("GSE111111"):has-text("Spatial niches in PDAC")');
+  await page.click('#ds-form button.primary');
+  await page.waitForSelector('#ds-out li:has-text("GSE222222")');
+  await page.click('[data-tab=clinical]');
+  await page.fill('#ct-form [name=q]', 'pancreatic cancer');
+  await page.click('#ct-form button.primary');
+  await page.waitForSelector('#ct-out tr:has-text("NCT01")');
+  await page.waitForSelector('#ct-out .pm-row:has-text("olaparib")');
+  await shot('clinical');
+  await page.click('[data-tab=whitespace]');
+  await page.waitForSelector('#ws-level');
+  ok('analyze: people & labs, glossary, datasets (GEO), clinical trials, white space');
 
   // ---- Weekly digest (synced from preprint-digest) with field alerts
   await page.evaluate(() => {

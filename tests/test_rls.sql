@@ -60,6 +60,10 @@ do $$ begin
   insert into field_items(field_id, kind, text) select id, 'question', 'How is ALT initiated?' from fields;
   update field_items set status = 'partly_answered';
   assert (select status from field_items)='partly_answered', 'members curate field items';
+  insert into glossary(field_id, term, definition, source) select id, 'ecDNA', 'Extrachromosomal DNA', 'abbreviation' from fields;
+  insert into glossary(term, definition) values ('ecDNA', 'lab-wide entry may repeat a field term');
+  begin insert into glossary(field_id, term) select id, 'ECDNA' from fields; assert false, 'duplicate term in a field (any case) blocked';
+  exception when unique_violation then null; end;
   begin insert into digests(window_start, window_end, title) values ('2026-12-10','2026-12-16','x');
     assert false, 'members cannot write the digest';
   exception when insufficient_privilege then null; end;

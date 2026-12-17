@@ -374,3 +374,12 @@ ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px;
 .dg-badges { margin: 4px 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .dg-summary { margin: 6px 0; }
 .page-head select { width: auto; }
+
+/* analyze tab groups and tools */
+.tabs.grouped { margin: 4px 0 0; align-items: center; }
+.tabs.grouped + .tabs.grouped { margin-bottom: 12px; }
+.tab-group { font-size: .72em; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); min-width: 110px; padding-right: 8px; }
+.card-inset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 14px; }
+.ws-tbl td { text-align: center; font-variant-numeric: tabular-nums; }
+.ws-tbl td:first-child { text-align: left; }
+.ws-gap { background: var(--del); font-weight: 700; }

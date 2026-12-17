@@ -13,7 +13,7 @@ const DB = window.__MOCK_DB__ = {
   ],
   allowlist: [{ email: 'pi@lab.org', role: 'admin', created_at: now() }, { email: 'stu@lab.org', role: 'member', created_at: now() }],
   access_log: [],
-  papers: [], paper_notes: [], paper_links: [], fields: [], field_items: [], digests: [], digest_items: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
+  papers: [], paper_notes: [], paper_links: [], fields: [], field_items: [], digests: [], digest_items: [], glossary: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
 };
 const P1 = uuid(), P2 = uuid(), PR1 = uuid();
 DB.papers.push(
@@ -48,6 +48,7 @@ const DEFAULTS = {
   product_projects: () => ({ created_at: now() }),
   product_events: () => ({ id: uuid(), payload: {}, created_by: ME, created_at: now() }),
   fields: () => ({ id: uuid(), description: '', tags: [], project_ids: [], paper_ids: [], excluded_ids: [], created_by: ME, created_at: now(), updated_at: now() }),
+  glossary: () => ({ id: uuid(), definition: '', aliases: [], source: 'manual', paper_id: null, field_id: null, created_by: ME, created_at: now(), updated_at: now() }),
   field_items: () => ({ id: uuid(), status: 'open', note: null, paper_id: null, created_by: ME, created_at: now(), updated_at: now() }),
   access_log: () => {   // mimic access_log_stamp(): server fills identity, IP, browser
     const me = DB.profiles.find((x) => x.id === ME);
@@ -110,6 +111,12 @@ class Q {
   _f(col, fn) { if (col.includes('.')) { const [a, c] = col.split('.'); this.embedFilters.push([a, c, fn]); } else this.filters.push((r) => fn(r[col])); return this; }
   eq(c, v) { return this._f(c, (x) => x === v); }
   neq(c, v) { return this._f(c, (x) => x !== v); }
+  is(c, v) { return this._f(c, (x) => (v === null ? x == null : x === v)); }
+  or(expr) {   // e.g. "field_id.eq.X,field_id.is.null"
+    const parts = expr.split(',').map((t) => { const [col, op, ...rest] = t.split('.'); return [col, op, rest.join('.')]; });
+    this.filters.push((r) => parts.some(([col, op, v]) => (op === 'eq' ? String(r[col]) === v : op === 'is' && v === 'null' ? r[col] == null : false)));
+    return this;
+  }
   gte(c, v) { return this._f(c, (x) => x >= v); }
   in(c, vs) { return this._f(c, (x) => vs.includes(x)); }
   not(c, op, v) { return this._f(c, (x) => (op === 'is' && v === null ? x != null : x !== v)); }

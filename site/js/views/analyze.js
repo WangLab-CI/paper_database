@@ -8,8 +8,16 @@ import { paperPicker } from './papers.js';
 import { selectPapers, findTechnologies, extractOpenQuestions, groupQuestions, milestones, suggestFields } from '../analysis.js';
 import { findPlatforms, comparePlatforms, fieldTermsToQuery, platformMix, PLATFORMS } from '../platforms.js';
 import { epmcUrl } from '../products-lib.js';
+import { authorStats, whiteSpace, findAbbreviations, entrezQuery, trialsQuery, trialSummary } from '../fieldtools.js';
+import { labelsOf } from '../insights-data.js';
+import { shortOa } from '../links.js';
 
-const TABS = [['papers', 'Papers'], ['tech', 'Enabling technologies'], ['questions', 'Open questions'], ['milestones', 'Milestones'], ['curated', 'Curated']];
+const TABS = [
+  ['Learn the field', [['papers', 'Papers'], ['tech', 'Enabling technologies'], ['questions', 'Open questions'], ['milestones', 'Milestones'], ['people', 'People & labs'], ['glossary', 'Glossary']]],
+  ['Find directions', [['whitespace', 'White space'], ['datasets', 'Datasets'], ['clinical', 'Clinical'], ['curated', 'Curated']]],
+];
+const OA = 'https://api.openalex.org/works';
+const EUTILS = 'https://eutils.ncbi.nlm.nih.gov/entrez/eutils';
 const STATUS = [['open', 'Open'], ['partly_answered', 'Partly answered'], ['resolved', 'Resolved'], ['not_applicable', 'Not applicable']];
 const EMPTY = { name: '', description: '', keywords: '', tags: [], project_ids: [], paper_ids: [], excluded_ids: [], year_from: null, year_to: null };
 
@@ -19,7 +27,7 @@ let field = null;         // saved field being edited, if any
 
 export async function analyzeView(root, { params }) {
   const [papers, projectLinks, projects, products, links, fields, tags] = await Promise.all([
-    fetchAll('papers', 'id,title,authors,year,journal,abstract,tags,doi,openalex_id,refs,cited_by_count,oa_meta'),
+    fetchAll('papers', 'id,title,authors,year,journal,abstract,tags,doi,pmid,openalex_id,refs,cited_by_count,oa_meta'),
     fetchAll('project_papers', 'project_id,paper_id'),
     sb.from('projects').select('id,title,status').order('title').then(check),
     sb.from('products').select('name,vendor,aliases,category').then(check).catch(() => []),
@@ -82,7 +90,8 @@ function renderPage(root, tab) {
       <section class="card analyze-main">
         <div class="row between wrap"><h2>${set.length} papers selected</h2>
           ${set.length ? `<span class="muted small">${yearSpan(set)} · ${set.filter((p) => p.oa_meta).length} with OpenAlex data</span>` : ''}</div>
-        <nav class="tabs flat">${TABS.filter(([k]) => k !== 'curated' || field).map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>
+        ${TABS.map(([group, tabs]) => `<nav class="tabs flat grouped"><span class="tab-group">${group}</span>${tabs.filter(([k]) => k !== 'curated' || field)
+          .map(([k, l]) => `<a href="#" data-tab="${k}" class="${k === tab ? 'active' : ''}">${l}</a>`).join('')}</nav>`).join('')}
         <div id="atab"></div>
       </section>
     </div>`;
@@ -122,6 +131,11 @@ function renderPage(root, tab) {
   else if (tab === 'questions') questionsTab(el, set);
   else if (tab === 'milestones') milestonesTab(el, set, tech);
   else if (tab === 'curated') curatedTab(el, root);
+  else if (tab === 'people') peopleTab(el, set);
+  else if (tab === 'glossary') glossaryTab(el, set, tech);
+  else if (tab === 'whitespace') whitespaceTab(el, set, tech);
+  else if (tab === 'datasets') datasetsTab(el, set);
+  else if (tab === 'clinical') clinicalTab(el, set);
 }
 
 const yearSpan = (set) => { const ys = set.map((p) => p.oa_meta?.year ?? p.year).filter(Boolean); return ys.length ? `${Math.min(...ys)}–${Math.max(...ys)}` : 'no years'; };
@@ -434,4 +448,266 @@ async function curatedTab(el, root) {
     };
     li.querySelector('.ci-del').onclick = async () => { try { check(await sb.from('field_items').delete().eq('id', r.id)); reload(); } catch (err) { fail(err); } };
   });
+}
+
+// ------------------------------------------------------------------ people & labs
+const fieldTerms = () => crit.keywords || field?.name || '';
+const topTopicIds = (set, n = 3) => {
+  const c = new Map();
+  for (const p of set) { const t = p.oa_meta?.topics?.[0]; if (t?.id) c.set(t.id, { name: t.name, n: (c.get(t.id)?.n || 0) + 1 }); }
+  return [...c].sort((a, b) => b[1].n - a[1].n).slice(0, n).map(([id, v]) => ({ id, ...v }));
+};
+
+function peopleTab(el, set) {
+  const { people, institutions } = authorStats(set);
+  const topics = topTopicIds(set);
+  const y = new Date().getFullYear();
+  el.innerHTML = `
+    <p class="muted small">Who works on this, from the OpenAlex author records of the papers in this set. Senior = last author, usually the PI in biomedicine.
+      “Recent” = papers from the last 3 years. Name disambiguation in OpenAlex is imperfect, and consortium papers keep only their first 20 and last 10 authors.</p>
+    ${people.length ? `<div class="grid-2">
+      <section><h3>People in your papers</h3><table class="tbl"><thead><tr><th>Name</th><th>Institution</th><th title="papers in this set">Papers</th><th title="as last author">Senior</th><th title="last 3 years">Recent</th><th>Latest</th></tr></thead><tbody>
+        ${people.slice(0, 30).map((a) => `<tr><td><a target="_blank" rel="noopener" href="https://openalex.org/${esc(a.id)}">${esc(a.name)}</a></td><td class="small">${esc(a.institution || '')}</td>
+          <td>${a.n}</td><td>${a.senior || ''}</td><td>${a.recent || ''}</td><td>${a.lastYear || ''}</td></tr>`).join('')}</tbody></table></section>
+      <section><h3>Institutions</h3><table class="tbl"><thead><tr><th>Institution</th><th>Papers</th><th>Recent</th></tr></thead><tbody>
+        ${institutions.slice(0, 20).map((i) => `<tr><td>${esc(i.name)} <span class="muted small">${esc(i.country || '')}</span></td><td>${i.papers}</td><td>${i.recent || ''}</td></tr>`).join('')}</tbody></table></section>
+    </div>` : '<p class="muted">No OpenAlex author data for these papers yet (Insights → Fetch metadata, or Import → Link papers).</p>'}
+    <section class="card-inset"><h3>Leading authors in the whole field <small class="muted">OpenAlex, ${y - 4}–${y}</small></h3>
+      ${topics.length ? `<p class="small muted">Most prolific authors and institutions across all papers whose primary OpenAlex topic is one of this set's top topics:
+        ${topics.map((t) => esc(t.name)).join(' · ')}. Paper counts, not quality; review-heavy or consortium authors rank high.</p>
+        <button class="small" id="pp-go">Look up</button><div id="pp-out"></div>` : '<p class="muted small">Needs OpenAlex topics for these papers.</p>'}</section>`;
+  el.querySelector('#pp-go')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    const out = el.querySelector('#pp-out');
+    out.innerHTML = '<p class="loading">Asking OpenAlex…</p>';
+    try {
+      const f = `primary_topic.id:${topics.map((t) => t.id).join('|')},from_publication_date:${y - 4}-01-01`;
+      const [au, inst] = await Promise.all(['authorships.author.id', 'authorships.institutions.id'].map((g) =>
+        fetch(`${OA}?filter=${f}&group_by=${g}&per_page=25`).then((r) => r.json())));
+      const known = new Set(people.map((p) => p.id));
+      out.innerHTML = `<div class="grid-2"><table class="tbl"><thead><tr><th>Author</th><th>Papers</th><th></th></tr></thead><tbody>
+        ${(au.group_by || []).slice(0, 25).map((g) => { const id = shortOa(g.key); return `<tr><td><a target="_blank" rel="noopener" href="https://openalex.org/${esc(id)}">${esc(g.key_display_name)}</a></td>
+          <td>${g.count}</td><td>${known.has(id) ? '<span class="pill ex">in your papers</span>' : ''}</td></tr>`; }).join('')}</tbody></table>
+        <table class="tbl"><thead><tr><th>Institution</th><th>Papers</th></tr></thead><tbody>
+        ${(inst.group_by || []).filter((g) => g.key_display_name).slice(0, 25).map((g) => `<tr><td>${esc(g.key_display_name)}</td><td>${g.count}</td></tr>`).join('')}</tbody></table></div>`;
+    } catch (err) { out.innerHTML = `<p class="error">OpenAlex: ${esc(err.message)}</p>`; }
+  });
+}
+
+// ------------------------------------------------------------------ white space
+const techQuery = (name) => name.split(' / ').map((x) => `"${x.replace(/"/g, '').trim()}"`).join(' OR ');
+
+function whitespaceTab(el, set, tech, level = el.dataset.level || 'topic') {
+  el.dataset.level = level;
+  const ws = whiteSpace(set, tech, (p) => labelsOf(p, level));
+  const gaps = ws.cells.filter((c) => c.gap).sort((a, b) => b.expected - a.expected);
+  const cell = (t, c) => ws.cells.find((x) => x.tech === t && x.topic === c);
+  el.innerHTML = `
+    <p class="muted small">Pairs of a technique and a topic that are each common in this set but rarely appear in the same paper. Expected = papers using the technique
+      × papers on the topic ÷ ${ws.N} (if they were unrelated); a cell is flagged when expected ≥ 1.5 and observed ≤ a third of that.
+      A gap can mean an untried opportunity, or that the technique does not suit the question: check the wider literature (button) before acting on it.</p>
+    <label class="small">Topics from <select id="ws-level">${[['topic', 'OpenAlex topics'], ['topic_all', 'All 3 topics per paper'], ['keyword', 'OpenAlex keywords'], ['mesh', 'MeSH major terms'], ['tag', 'Lab tags']]
+      .map(([v, l]) => `<option value="${v}" ${v === level ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    ${ws.rows.length && ws.cols.length ? `<div class="hm-wrap"><table class="tbl ws-tbl"><thead><tr><th>Technique \\ topic</th>${ws.cols.map((c) => `<th title="${esc(c.name)}">${esc(c.name.length > 26 ? c.name.slice(0, 25) + '…' : c.name)}<br><span class="muted small">${c.n}</span></th>`).join('')}</tr></thead>
+      <tbody>${ws.rows.map((r) => `<tr><td><b>${esc(r.name)}</b> <span class="muted small">${r.n}</span></td>${ws.cols.map((c) => { const x = cell(r.name, c.name);
+        return `<td class="${x.gap ? 'ws-gap' : ''}" title="observed ${x.observed}, expected ${x.expected}">${x.observed}<span class="muted small"> / ${x.expected}</span></td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+      <h3>Candidate gaps <small class="muted">${gaps.length}</small></h3>
+      <ul class="list">${gaps.slice(0, 20).map((g, i) => `<li data-g="${i}"><b>${esc(g.tech)}</b> × <b>${esc(g.topic)}</b>
+        <span class="muted small">· ${g.observed} paper${g.observed === 1 ? '' : 's'} vs ${g.expected} expected</span>
+        <div class="row small"><button class="small ws-check">Check the wider literature</button><button class="small ghost ws-idea">Start an idea from this</button></div>
+        <div class="ws-out small"></div></li>`).join('') || '<li class="muted">No strong gaps at this level; try another topic source.</li>'}</ul>`
+      : '<p class="muted">Needs at least a few papers per technique and topic (3 or more).</p>'}`;
+  el.querySelector('#ws-level').onchange = (e) => whitespaceTab(el, set, tech, e.target.value);
+  el.querySelectorAll('li[data-g]').forEach((li) => {
+    const g = gaps[+li.dataset.g];
+    li.querySelector('.ws-check').onclick = async (e) => {
+      e.target.disabled = true;
+      const out = li.querySelector('.ws-out');
+      out.textContent = 'Counting in Europe PMC (last 5 years)…';
+      try {
+        const from = `${new Date().getFullYear() - 4}-01-01`, t = `(${techQuery(g.tech)})`, c = `("${g.topic.replace(/"/g, '')}")`;
+        const [both, topic] = await Promise.all([`${t} AND ${c}`, c].map((q) => fetch(epmcUrl(q, { from, pageSize: 1 })).then((r) => r.json()).then((j) => j.hitCount || 0)));
+        out.innerHTML = `In the wider literature since ${from.slice(0, 4)}: <b>${both.toLocaleString()}</b> of ${topic.toLocaleString()} papers mentioning “${esc(g.topic)}”
+          also mention ${esc(g.tech)} (${topic ? ((both / topic) * 100).toFixed(1) : 0}%). Queries: <code>${esc(t)} AND ${esc(c)}</code>.`;
+      } catch (err) { out.textContent = `Europe PMC: ${err.message}`; }
+    };
+    li.querySelector('.ws-idea').onclick = async (e) => {
+      try {
+        const row = check(await sb.from('projects').insert({ title: `${g.tech} applied to ${g.topic}`, status: 'idea',
+          summary: `Candidate gap from Analyze → White space${field ? ` (field “${field.name}”)` : ''}: ${g.tech} and ${g.topic} are each common in the selected papers but appear together in ${g.observed} paper(s) where ${g.expected} would be expected if unrelated.`,
+          open_questions: 'Has this been tried and not reported? Is the technique suited to the question?', tags: [] }).select('id').single());
+        e.target.outerHTML = `<a class="button small" href="#/project/${row.id}">Idea created →</a>`;
+      } catch (err) { fail(err, 'Create idea'); }
+    };
+  });
+}
+
+// ------------------------------------------------------------------ datasets
+async function geoSummaries(ids) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const j = await (await fetch(`${EUTILS}/esummary.fcgi?db=gds&retmode=json&id=${ids.slice(i, i + 100).join(',')}`)).json();
+    for (const uid of j.result?.uids || []) out.push(j.result[uid]);
+  }
+  return out.filter((d) => d.entrytype === 'GSE' || String(d.accession || '').startsWith('GSE'));
+}
+const geoRow = (d, papersByPmid) => {
+  const linked = (d.pubmedids || []).map((id) => papersByPmid.get(String(id))).filter(Boolean);
+  return `<li><a target="_blank" rel="noopener" href="https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=${esc(d.accession)}"><b>${esc(d.accession)}</b></a> ${esc(d.title)}
+    <div class="meta">${esc(d.taxon || '')} · ${esc(d.gdstype || '')} · ${d.n_samples || '?'} samples · ${esc(d.pdat || '')}
+      ${linked.length ? ` · from ${linked.map((p) => `<a href="#/paper/${p.id}">${esc(p.title.slice(0, 60))}${p.title.length > 60 ? '…' : ''}</a>`).join(', ')}` : ''}</div>
+    <details><summary class="small">Summary</summary><p class="small">${esc(d.summary || '')}</p></details></li>`;
+};
+
+function datasetsTab(el, set) {
+  const pmids = set.map((p) => p.pmid).filter(Boolean);
+  const papersByPmid = new Map(set.filter((p) => p.pmid).map((p) => [String(p.pmid), p]));
+  el.innerHTML = `
+    <p class="muted small">Public datasets you could re-analyse, from NCBI GEO (functional genomics: RNA-seq, single-cell, ChIP/ATAC, methylation, many spatial studies).
+      Search other repositories with the links below.</p>
+    <section><h3>Data from papers in this set <small class="muted">${pmids.length} papers with a PMID</small></h3>
+      ${pmids.length ? '<button class="small" id="ds-linked">Find their GEO series</button><ul class="list" id="ds-linked-out"></ul>' : '<p class="muted small">No PMIDs stored for these papers.</p>'}</section>
+    <section><h3>Search GEO for this field</h3>
+      <form id="ds-form" class="xf"><label>Field terms<input name="q" value="${esc(fieldTerms())}" placeholder="e.g. ecDNA, glioblastoma"></label>
+        <label>Data type (optional)<input name="t" placeholder='e.g. "single cell", spatial'></label>
+        <label>Organism<select name="org"><option value="">Any</option><option>Homo sapiens</option><option>Mus musculus</option></select></label>
+        <button class="primary">Search</button></form>
+      <div id="ds-out"></div>
+      <p class="small muted">Elsewhere: <span id="ds-links"></span></p></section>`;
+  const setLinks = (q) => { el.querySelector('#ds-links').innerHTML = [
+    ['ArrayExpress / BioStudies', `https://www.ebi.ac.uk/biostudies/arrayexpress/studies?query=${encodeURIComponent(q)}`],
+    ['CELLxGENE (single-cell)', 'https://cellxgene.cziscience.com/collections'],
+    ['Human Cell Atlas', `https://explore.data.humancellatlas.org/projects?filter=${encodeURIComponent('[]')}`],
+    ['SRA', `https://www.ncbi.nlm.nih.gov/sra?term=${encodeURIComponent(q)}`],
+    ['Zenodo', `https://zenodo.org/search?q=${encodeURIComponent(q)}&f=resource_type%3Adataset`]].map(([l, u]) => `<a target="_blank" rel="noopener" href="${u}">${l} ↗</a>`).join(' · '); };
+  setLinks(fieldTerms());
+  el.querySelector('#ds-linked')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    const out = el.querySelector('#ds-linked-out');
+    out.innerHTML = '<li class="loading">Asking NCBI…</li>';
+    try {
+      const uids = new Set();
+      for (let i = 0; i < pmids.length; i += 150) {
+        const j = await (await fetch(`${EUTILS}/elink.fcgi?dbfrom=pubmed&db=gds&retmode=json&id=${pmids.slice(i, i + 150).join(',')}`)).json();
+        for (const ls of j.linksets || []) for (const db of ls.linksetdbs || []) for (const id of db.links || []) uids.add(id);
+      }
+      const ds = uids.size ? await geoSummaries([...uids]) : [];
+      out.innerHTML = ds.map((d) => geoRow(d, papersByPmid)).join('') || '<li class="muted">No GEO series are linked to these papers.</li>';
+    } catch (err) { out.innerHTML = `<li class="error">NCBI: ${esc(err.message)}</li>`; }
+  });
+  el.querySelector('#ds-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(e.target);
+    const out = el.querySelector('#ds-out');
+    const q = [entrezQuery(d.q), d.t ? entrezQuery(d.t) : '', d.org ? `"${d.org}"[Organism]` : '', 'gse[ETYP]'].filter(Boolean).join(' AND ');
+    setLinks(d.q);
+    out.innerHTML = '<p class="loading">Searching GEO…</p>';
+    try {
+      const j = await (await fetch(`${EUTILS}/esearch.fcgi?db=gds&retmode=json&retmax=40&term=${encodeURIComponent(q)}`)).json();
+      const ids = j.esearchresult?.idlist || [];
+      const ds = ids.length ? await geoSummaries(ids) : [];
+      out.innerHTML = `<p class="small">${Number(j.esearchresult?.count || 0).toLocaleString()} series match <code>${esc(q)}</code>; showing ${ds.length} most recent.</p>
+        <ul class="list">${ds.map((x) => geoRow(x, papersByPmid)).join('')}</ul>`;
+    } catch (err) { out.innerHTML = `<p class="error">NCBI: ${esc(err.message)}</p>`; }
+  };
+}
+
+// ------------------------------------------------------------------ clinical translation
+function clinicalTab(el, set) {
+  el.innerHTML = `
+    <p class="muted small">Registered clinical studies (ClinicalTrials.gov) matching the field's terms: where the field is being tested in patients, with which
+      interventions, by whom, and at what stage. Matching is by text, so check each trial's conditions and interventions.</p>
+    <form id="ct-form" class="xf">
+      <label>Condition / field terms<input name="q" value="${esc(fieldTerms())}" placeholder="e.g. glioblastoma, ecDNA"></label>
+      <label>Intervention (optional)<input name="i" placeholder="e.g. PARP inhibitor"></label>
+      <label>Status<select name="status"><option value="">Any</option><option value="RECRUITING,NOT_YET_RECRUITING,ACTIVE_NOT_RECRUITING,ENROLLING_BY_INVITATION">Open or active</option><option value="COMPLETED">Completed</option></select></label>
+      <button class="primary">Search trials</button></form>
+    <div id="ct-out"></div>`;
+  el.querySelector('#ct-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const d = formData(e.target);
+    const out = el.querySelector('#ct-out');
+    const params = new URLSearchParams({ format: 'json', pageSize: '100', countTotal: 'true', 'query.term': trialsQuery(d.q) });
+    if (d.i) params.set('query.intr', trialsQuery(d.i));
+    if (d.status) params.set('filter.overallStatus', d.status);
+    const web = `https://clinicaltrials.gov/search?term=${encodeURIComponent(d.q)}${d.i ? `&intr=${encodeURIComponent(d.i)}` : ''}`;
+    out.innerHTML = '<p class="loading">Searching ClinicalTrials.gov…</p>';
+    try {
+      const j = await (await fetch(`https://clinicaltrials.gov/api/v2/studies?${params}`)).json();
+      const studies = (j.studies || []).map((s) => {
+        const ps = s.protocolSection || {};
+        return { id: ps.identificationModule?.nctId, title: ps.identificationModule?.briefTitle, status: ps.statusModule?.overallStatus,
+          start: ps.statusModule?.startDateStruct?.date, phases: ps.designModule?.phases || [], sponsor: ps.sponsorCollaboratorsModule?.leadSponsor?.name,
+          conditions: ps.conditionsModule?.conditions || [], interventions: (ps.armsInterventionsModule?.interventions || []).map((x) => x.name),
+          enrolment: ps.designModule?.enrollmentInfo?.count };
+      });
+      const sm = trialSummary(studies);
+      const code = (k) => k.replace(/_/g, ' ').toLowerCase().replace(/^phase(\d)/, 'phase $1');   // PHASE2 → phase 2
+      const bars = (rows, fmt = (k) => k) => { const mx = Math.max(1, ...rows.map((r) => r[1])); return rows.map(([k, n]) => `<div class="pm-row"><span>${esc(fmt(k))}</span><span class="nbar"><span style="width:${(n / mx) * 100}%"></span></span><span class="small">${n}</span></div>`).join(''); };
+      out.innerHTML = `<p class="small">${(j.totalCount ?? studies.length).toLocaleString()} studies match; summarising the ${studies.length} most relevant. <a target="_blank" rel="noopener" href="${web}">Open on ClinicalTrials.gov ↗</a></p>
+        ${studies.length ? `<div class="grid-2"><div class="pmix"><b class="small">Phase</b>${bars(sm.phases, code)}</div><div class="pmix"><b class="small">Status</b>${bars(sm.statuses, code)}</div>
+          <div class="pmix"><b class="small">Most frequent interventions</b>${bars(sm.interventions)}</div><div class="pmix"><b class="small">Lead sponsors</b>${bars(sm.sponsors)}</div></div>
+        <table class="tbl"><thead><tr><th>Trial</th><th>Phase</th><th>Status</th><th>Start</th><th>Sponsor</th></tr></thead><tbody>
+          ${studies.map((s) => `<tr><td><a target="_blank" rel="noopener" href="https://clinicaltrials.gov/study/${esc(s.id)}">${esc(s.id)}</a> ${esc(s.title || '')}
+            <div class="meta">${esc(s.conditions.slice(0, 3).join(', '))}${s.interventions.length ? ` · ${esc(s.interventions.slice(0, 3).join(', '))}` : ''}${s.enrolment ? ` · n=${s.enrolment}` : ''}</div></td>
+            <td class="small">${esc(s.phases.join(', ').replace(/PHASE/g, 'Ph ') || '–')}</td><td class="small">${esc((s.status || '').replace(/_/g, ' ').toLowerCase())}</td>
+            <td class="small">${esc(s.start || '')}</td><td class="small">${esc(s.sponsor || '')}</td></tr>`).join('')}</tbody></table>` : ''}`;
+    } catch (err) {
+      out.innerHTML = `<p class="error">ClinicalTrials.gov could not be reached from the browser (${esc(err.message)}). <a target="_blank" rel="noopener" href="${web}">Run the same search on ClinicalTrials.gov ↗</a></p>`;
+    }
+  };
+}
+
+// ------------------------------------------------------------------ glossary
+async function glossaryTab(el, set, tech) {
+  const rows = check(await (field ? sb.from('glossary').select('*').or(`field_id.eq.${field.id},field_id.is.null`) : sb.from('glossary').select('*').is('field_id', null)).order('term'));
+  const have = new Set(rows.map((r) => r.term.toLowerCase()));
+  const abbr = findAbbreviations(set).filter((a) => !have.has(a.short.toLowerCase())).slice(0, 40);
+  const techs = tech.filter((t) => !have.has(t.name.toLowerCase())).slice(0, 15);
+  const q = el.dataset.q || '';
+  const shown = rows.filter((r) => !q || `${r.term} ${r.definition} ${(r.aliases || []).join(' ')}`.toLowerCase().includes(q.toLowerCase()));
+  el.innerHTML = `
+    <div class="row between wrap"><p class="muted small">Shared glossary: terms, abbreviations and assays a newcomer needs.
+      ${field ? `Entries belong to this field (“${esc(field.name)}”) or are lab-wide.` : 'Save a field to keep field-specific entries; these are lab-wide.'}</p>
+      <div class="row"><input id="gl-q" value="${esc(q)}" placeholder="Search glossary"><button class="small primary" id="gl-add">+ Add term</button></div></div>
+    <table class="tbl"><thead><tr><th>Term</th><th>Definition</th><th>Scope</th><th></th></tr></thead><tbody>
+      ${shown.map((r) => `<tr data-id="${r.id}"><td><b>${esc(r.term)}</b>${r.aliases?.length ? `<div class="meta">${esc(r.aliases.join(', '))}</div>` : ''}</td>
+        <td><div class="md small">${md(r.definition) || '<span class="muted">(no definition yet)</span>'}</div>${r.paper_id && data.byId.get(r.paper_id) ? `<div class="meta">e.g. ${plink(data.byId.get(r.paper_id))}</div>` : ''}</td>
+        <td class="small muted">${r.field_id ? 'this field' : 'lab-wide'}</td>
+        <td><button class="small ghost gl-edit">✎</button><button class="small ghost gl-del">✕</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No entries yet. Accept suggestions below or add your own.</td></tr>'}</tbody></table>
+    <h3>Suggested from these papers</h3>
+    <p class="muted small">Abbreviations defined in the abstracts (“long form (ABBR)”) and techniques used. Accept to add them, then refine the wording.</p>
+    <ul class="list">${abbr.map((a, i) => `<li class="row between"><span><b>${esc(a.short)}</b>: ${esc(a.long)} <span class="muted small">· defined in ${a.n} paper${a.n > 1 ? 's' : ''}</span></span>
+        <button class="small" data-abbr="${i}">Accept</button></li>`).join('')}
+      ${techs.map((t, i) => `<li class="row between"><span><b>${esc(t.name)}</b> <span class="muted small">· technique used in ${t.n} papers (${esc(t.category)})</span></span>
+        <button class="small" data-tech="${i}">Accept</button></li>`).join('')}
+      ${!abbr.length && !techs.length ? '<li class="muted">No new suggestions.</li>' : ''}</ul>`;
+  const reload = () => glossaryTab(el, set, tech);
+  const save = async (row, id) => {
+    try {
+      check(id ? await sb.from('glossary').update(row).eq('id', id) : await sb.from('glossary').insert({ field_id: field?.id || null, ...row }));
+      reload();
+    } catch (err) { fail(err, /duplicate/i.test(err.message || '') ? 'That term is already in the glossary' : 'Glossary'); }
+  };
+  const editor = (r = {}) => {
+    const m = modal(r.id ? 'Edit term' : 'Add term', `<form>
+      <label>Term<input name="term" required value="${esc(r.term || '')}"></label>
+      <label>Definition <small class="muted">Markdown</small><textarea name="definition" rows="4">${esc(r.definition || '')}</textarea></label>
+      <label>Also known as <small class="muted">comma-separated</small><input name="aliases" value="${esc((r.aliases || []).join(', '))}"></label>
+      <div class="row end"><button class="primary">Save</button></div></form>`);
+    m.el.querySelector('form').onsubmit = (e) => { e.preventDefault(); const d = formData(e.target); m.close();
+      save({ term: d.term.trim(), definition: d.definition, aliases: d.aliases.split(',').map((x) => x.trim()).filter(Boolean) }, r.id); };
+  };
+  el.querySelector('#gl-add').onclick = () => editor();
+  el.querySelector('#gl-q').onchange = (e) => { el.dataset.q = e.target.value; reload(); };
+  el.querySelectorAll('tr[data-id]').forEach((tr) => {
+    const r = rows.find((x) => x.id === tr.dataset.id);
+    tr.querySelector('.gl-edit').onclick = () => editor(r);
+    tr.querySelector('.gl-del').onclick = async () => { try { check(await sb.from('glossary').delete().eq('id', r.id)); reload(); } catch (err) { fail(err); } };
+  });
+  el.querySelectorAll('[data-abbr]').forEach((b) => (b.onclick = () => { const a = abbr[+b.dataset.abbr];
+    save({ term: a.short, definition: a.long, source: 'abbreviation', paper_id: a.paperIds[0] }); }));
+  el.querySelectorAll('[data-tech]').forEach((b) => (b.onclick = () => { const t = tech.filter((x) => !have.has(x.name.toLowerCase()))[+b.dataset.tech];
+    const pl = findPlatforms(set, data.products).filter((p) => p.cls === t.name).map((p) => p.name);
+    save({ term: t.name, definition: `${t.category} technique.${pl.length ? ` Platforms seen in these papers: ${pl.join(', ')}.` : ''}`, source: 'technology', paper_id: t.papers[0]?.id }); }));
 }

@@ -398,6 +398,24 @@ create table if not exists public.digest_items (
 );
 create index if not exists digest_items_digest_idx on public.digest_items (digest_id, rank);
 
+-- Glossary: terms, abbreviations and assays, per field (field_id) or lab-wide (null)
+create table if not exists public.glossary (
+  id          uuid primary key default gen_random_uuid(),
+  field_id    uuid references public.fields(id) on delete cascade,
+  term        text not null,
+  definition  text not null default '',
+  aliases     text[] not null default '{}',
+  source      text not null default 'manual' check (source in ('manual','abbreviation','technology')),
+  paper_id    uuid references public.papers(id) on delete set null,
+  created_by  uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create unique index if not exists glossary_term_uq on public.glossary
+  (coalesce(field_id, '00000000-0000-0000-0000-000000000000'::uuid), lower(term));
+drop trigger if exists glossary_touch on public.glossary;
+create trigger glossary_touch before update on public.glossary for each row execute function public.touch_updated_at();
+
 drop trigger if exists fields_touch on public.fields;
 create trigger fields_touch before update on public.fields
   for each row execute function public.touch_updated_at();
@@ -442,6 +460,7 @@ alter table public.fields           enable row level security;
 alter table public.field_items      enable row level security;
 alter table public.digests          enable row level security;
 alter table public.digest_items     enable row level security;
+alter table public.glossary         enable row level security;
 
 -- Nothing is readable by anonymous visitors.
 revoke all on all tables in schema public from anon;
@@ -455,7 +474,7 @@ begin
              and tablename in ('allowlist','profiles','papers','paper_notes','projects',
                                'project_versions','project_papers','project_updates','paper_links',
                                'products','product_projects','product_events','fields','field_items',
-                               'digests','digest_items') loop
+                               'digests','digest_items','glossary') loop
     execute format('drop policy %I on public.%I', p.policyname, p.tablename);
   end loop;
 end $$;
@@ -518,6 +537,12 @@ create policy prodev_delete on public.product_events for delete to authenticated
 create policy digests_read   on public.digests for select to authenticated using (public.is_member());
 create policy digests_delete on public.digests for delete to authenticated using (public.is_admin());
 create policy ditems_read    on public.digest_items for select to authenticated using (public.is_member());
+
+create policy glossary_read   on public.glossary for select to authenticated using (public.is_member());
+create policy glossary_insert on public.glossary for insert to authenticated with check (public.is_member());
+create policy glossary_update on public.glossary for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy glossary_delete on public.glossary for delete to authenticated
+  using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
 
 -- fields and curated items: the whole lab reads and edits; creator/admin deletes
 create policy fields_read   on public.fields for select to authenticated using (public.is_member());
