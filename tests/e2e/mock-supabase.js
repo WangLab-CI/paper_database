@@ -13,7 +13,7 @@ const DB = window.__MOCK_DB__ = {
   ],
   allowlist: [{ email: 'pi@lab.org', role: 'admin', created_at: now() }, { email: 'stu@lab.org', role: 'member', created_at: now() }],
   access_log: [],
-  papers: [], paper_notes: [], paper_links: [], fields: [], field_items: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
+  papers: [], paper_notes: [], paper_links: [], fields: [], field_items: [], digests: [], digest_items: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
 };
 const P1 = uuid(), P2 = uuid(), PR1 = uuid();
 DB.papers.push(

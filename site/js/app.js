@@ -9,6 +9,7 @@ import { importView } from './views/import.js';
 import { adminView, meView } from './views/admin.js';
 import { insightsView } from './views/insights.js';
 import { analyzeView } from './views/analyze.js';
+import { digestView } from './views/digest.js';
 import { productsView, productView } from './views/products.js';
 import { accessView } from './views/access.js';
 
@@ -37,6 +38,7 @@ const routes = [
   [/^\/graph$/, graphView, 'graph'],
   [/^\/insights$/, insightsView, 'insights'],
   [/^\/analyze$/, analyzeView, 'analyze'],
+  [/^\/digest$/, digestView, 'digest'],
   [/^\/tech$/, productsView, 'tech'],
   [/^\/tech\/([\w-]+)$/, productView, 'tech'],
   [/^\/import$/, importView, 'import'],

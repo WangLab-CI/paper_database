@@ -488,6 +488,44 @@ try {
   await shot('analyze-tech');
   ok('analyze: keyword selection saved as field; pin open question; curate status');
 
+  // ---- Weekly digest (synced from preprint-digest) with field alerts
+  await page.evaluate(() => {
+    const D = window.__MOCK_DB__, now = new Date().toISOString();
+    D.digests.push({ id: 'dg1', window_start: '2026-12-03', window_end: '2026-12-09', title: 'Weekly preprint & paper digest · 03 Dec – 09 Dec 2026',
+      issue_url: 'https://github.com/WangLab-CI/preprint-digest/issues/9', stats: { scanned: 2400 }, created_at: now });
+    const it = (rank, title, abstract, extra) => ({ id: 'di' + rank, digest_id: 'dg1', rank, source: 'bioRxiv', external_id: 'x' + rank, title, abstract,
+      authors: 'Ann Lee, Bo Chen', venue: 'bioRxiv', pub_date: '2026-12-05', url: 'https://www.biorxiv.org/content/10.1101/x' + rank, doi: '10.1038/s41586-026-0001',
+      pmid: null, is_preprint: true, relevance: 9, significance: 7, group_standing: 6, final_score: 8.1 - rank / 10, paper_type: 'research',
+      topics: ['spatial omics'], summary: 'Summary ' + rank, why_relevant: 'Why ' + rank, watched_authors: [], created_at: now, ...extra });
+    D.digest_items.push(
+      it(1, 'Tumour niches mapped by spatial transcriptomics', 'Fibroblast niche organisation in tumours.', { doi: '10.1093/nar/gkad999', watched_authors: ['Bo Chen'] }),
+      it(2, 'Chromatin tracing in neurons', 'Imaging of chromatin in the brain.', { topics: ['DNA/chromatin imaging'], doi: '10.1016/j.cell.2024.01.012' }),
+      it(3, 'A new organoid biobank', 'Organoids from 100 patients.', { topics: ['cancer biology'], is_preprint: false, venue: 'Cell', doi: '10.1000/a' }),
+    );
+  });
+  await go('#/digest');
+  await page.waitForSelector('.digest-list li:has-text("Tumour niches mapped by spatial transcriptomics") .pill:has-text("Spatial tumour ecology")');
+  await page.waitForSelector('.digest-list li:has-text("Tumour niches") .pill:has-text("★ Bo Chen")');
+  if ((await page.locator('.digest-list > li').count()) !== 3) throw new Error('3 digest papers expected');
+  await page.selectOption('#dg-filter [name=field]', 'any');
+  await page.waitForFunction(() => document.querySelectorAll('.digest-list > li').length === 1);
+  await page.selectOption('#dg-filter [name=field]', '');
+  await page.waitForFunction(() => document.querySelectorAll('.digest-list > li').length === 3);
+  await page.selectOption('#dg-filter [name=kind]', 'journal');
+  await page.waitForFunction(() => document.querySelectorAll('.digest-list > li').length === 1);
+  await page.waitForSelector('.digest-list li:has-text("organoid biobank") a:has-text("In library")');   // same DOI as a library paper
+  await page.selectOption('#dg-filter [name=kind]', '');
+  await page.waitForFunction(() => document.querySelectorAll('.digest-list > li').length === 3);
+  await page.click('.digest-list li:has-text("Chromatin tracing") .dg-add');
+  await page.waitForSelector('.digest-list li:has-text("Chromatin tracing") a:has-text("Added")');
+  if (!(await page.evaluate(() => window.__MOCK_DB__.papers.some((p) => p.doi === '10.1016/j.cell.2024.01.012' && p.tags.includes('digest')))))
+    throw new Error('digest paper not added with tag');
+  await shot('digest');
+  await go('#/');
+  await page.waitForSelector('#digest-card li:has-text("Tumour niches mapped")');
+  await page.waitForSelector('#digest-card a:has-text("Spatial tumour ecology (1)")');
+  ok('weekly digest: ranked papers, field alerts, filters, add to library, home card');
+
   // ---- Insights
   await go('#/insights?tab=trends&level=topic');
   await page.waitForSelector('svg.heatmap .hm-cell.s7');

@@ -364,3 +364,13 @@ svg.strip .hm-cell { stroke: none; }
 .xf-cell .sw { display: inline-block; width: 14px; height: 14px; border-radius: 3px; vertical-align: middle; background: var(--seq-0); }
 .xf-cell .sw.s1 { background: var(--seq-1); } .xf-cell .sw.s2 { background: var(--seq-2); } .xf-cell .sw.s3 { background: var(--seq-3); }
 .xf-cell .sw.s4 { background: var(--seq-4); } .xf-cell .sw.s5 { background: var(--seq-5); } .xf-cell .sw.s6 { background: var(--seq-6); } .xf-cell .sw.s7 { background: var(--seq-7); }
+
+/* digest */
+ol.digest-list { list-style: none; padding: 0; margin: 0; }
+ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.dg-rank { font-weight: 700; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.dg-title { font-weight: 600; color: var(--fg); }
+.dg-score { font-weight: 700; font-variant-numeric: tabular-nums; background: var(--hover); border-radius: 6px; padding: 2px 8px; }
+.dg-badges { margin: 4px 0; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.dg-summary { margin: 6px 0; }
+.page-head select { width: auto; }

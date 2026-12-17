@@ -357,6 +357,47 @@ create table if not exists public.field_items (
 );
 create index if not exists field_items_field_idx on public.field_items (field_id, kind);
 
+-- ---------------------------------------------------------------------
+-- Weekly digest (written by the WangLab-CI/preprint-digest GitHub Action with the
+-- secret key; read by members). Re-running a week replaces that week's items.
+-- ---------------------------------------------------------------------
+create table if not exists public.digests (
+  id            uuid primary key default gen_random_uuid(),
+  window_start  date not null,
+  window_end    date not null,
+  title         text not null,
+  issue_url     text,
+  stats         jsonb not null default '{}',
+  created_at    timestamptz not null default now(),
+  unique (window_start, window_end)
+);
+
+create table if not exists public.digest_items (
+  id            uuid primary key default gen_random_uuid(),
+  digest_id     uuid not null references public.digests(id) on delete cascade,
+  rank          int not null,
+  source        text,                 -- bioRxiv, medRxiv, arXiv, PubMed
+  external_id   text not null,        -- DOI, arXiv id or PMID
+  title         text not null,
+  abstract      text,
+  authors       text,                 -- "First Last, First Last, …"
+  venue         text,
+  pub_date      date,
+  url           text,
+  doi           text,
+  pmid          text,
+  is_preprint   boolean,
+  relevance     real, significance real, group_standing real, final_score real,
+  paper_type    text,
+  topics        text[] not null default '{}',
+  summary       text,
+  why_relevant  text,
+  watched_authors text[] not null default '{}',
+  created_at    timestamptz not null default now(),
+  unique (digest_id, external_id)
+);
+create index if not exists digest_items_digest_idx on public.digest_items (digest_id, rank);
+
 drop trigger if exists fields_touch on public.fields;
 create trigger fields_touch before update on public.fields
   for each row execute function public.touch_updated_at();
@@ -399,6 +440,8 @@ alter table public.product_projects enable row level security;
 alter table public.product_events   enable row level security;
 alter table public.fields           enable row level security;
 alter table public.field_items      enable row level security;
+alter table public.digests          enable row level security;
+alter table public.digest_items     enable row level security;
 
 -- Nothing is readable by anonymous visitors.
 revoke all on all tables in schema public from anon;
@@ -411,7 +454,8 @@ begin
            where schemaname = 'public'
              and tablename in ('allowlist','profiles','papers','paper_notes','projects',
                                'project_versions','project_papers','project_updates','paper_links',
-                               'products','product_projects','product_events','fields','field_items') loop
+                               'products','product_projects','product_events','fields','field_items',
+                               'digests','digest_items') loop
     execute format('drop policy %I on public.%I', p.policyname, p.tablename);
   end loop;
 end $$;
@@ -470,6 +514,11 @@ create policy prodev_insert on public.product_events for insert to authenticated
 create policy prodev_delete on public.product_events for delete to authenticated
   using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
 
+-- digest: members read; only the digest job (secret key, bypasses RLS) writes; admins may delete a week
+create policy digests_read   on public.digests for select to authenticated using (public.is_member());
+create policy digests_delete on public.digests for delete to authenticated using (public.is_admin());
+create policy ditems_read    on public.digest_items for select to authenticated using (public.is_member());
+
 -- fields and curated items: the whole lab reads and edits; creator/admin deletes
 create policy fields_read   on public.fields for select to authenticated using (public.is_member());
 create policy fields_insert on public.fields for insert to authenticated with check (public.is_member());
@@ -493,6 +542,7 @@ create policy updates_delete on public.project_updates for delete to authenticat
 grant select, insert, update, delete on all tables in schema public to authenticated;
 grant usage, select on all sequences in schema public to authenticated;
 revoke insert, update, delete on public.project_versions from authenticated;
+revoke insert, update on public.digests, public.digest_items from authenticated;
 
 -- ---------------------------------------------------------------------
 -- Access log (admin-only): sign-ins, visits and sign-outs on the portal and

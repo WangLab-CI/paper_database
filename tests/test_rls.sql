@@ -60,6 +60,9 @@ do $$ begin
   insert into field_items(field_id, kind, text) select id, 'question', 'How is ALT initiated?' from fields;
   update field_items set status = 'partly_answered';
   assert (select status from field_items)='partly_answered', 'members curate field items';
+  begin insert into digests(window_start, window_end, title) values ('2026-12-10','2026-12-16','x');
+    assert false, 'members cannot write the digest';
+  exception when insufficient_privilege then null; end;
   begin insert into paper_links(source_id,target_id,kind) select id,id,'manual' from papers limit 1;
     assert false, 'self link blocked';
   exception when check_violation then null; end;
@@ -83,6 +86,8 @@ end $$;
 -- ---- anon sees nothing
 reset role; set role anon;
 do $$ begin
+  begin perform 1 from digest_items; assert false, 'anon digest read should fail';
+  exception when insufficient_privilege then null; end;
   begin perform 1 from fields; assert false, 'anon fields read should fail';
   exception when insufficient_privilege then null; end;
   begin perform 1 from products; assert false, 'anon products read should fail';

@@ -1,6 +1,7 @@
 import { sb, state, check, personName } from '../db.js';
 import { esc, md, fmtDate, authorsShort, tagChips } from '../util.js';
 import { latestTechEvents } from './products.js';
+import { digestSummary } from './digest.js';
 
 export async function homeView(root) {
   const uid = state.user.id;
@@ -57,10 +58,22 @@ export async function homeView(root) {
             <a href="#/paper/${n.paper.id}">${esc(n.paper.title)}</a>
             <div class="meta">${esc(authorsShort(n.paper.authors))} ${n.paper.year || ''}</div></li>`).join('')}</ul>`
           : '<p class="muted">Mark papers as “to read” on their page to build your list.</p>'}
+        <h2>This week's digest</h2>
+        <div id="digest-card"><p class="muted small">Loading…</p></div>
         <h2>Technology updates</h2>
         <div id="tech-updates"><p class="muted small">Loading…</p></div>
       </section>
     </div>`;
+  digestSummary(5).then((s) => {
+    const box = root.querySelector('#digest-card');
+    if (!box) return;
+    if (!s) { box.innerHTML = '<p class="muted small">The weekly digest appears here once it is connected (see the Digest tab).</p>'; return; }
+    box.innerHTML = `<p class="meta">${fmtDate(s.d.window_start)} – ${fmtDate(s.d.window_end)} · ${s.total} papers${s.newCount ? ` · <b>${s.newCount} new for you</b>` : ''}</p>
+      ${s.alerts.length ? `<p class="small">In your fields: ${s.alerts.map((a) => `<a href="#/digest?field=${a.f.id}">${esc(a.f.name)} (${a.n})</a>`).join(' · ')}</p>` : ''}
+      <ol class="list small">${s.top.map((it) => `<li><a target="_blank" rel="noopener" href="${esc(it.url || 'https://doi.org/' + (it.doi || ''))}">${esc(it.title)}</a>
+        <span class="muted">· ${(it.final_score ?? 0).toFixed(1)}${it.is_preprint ? ' · preprint' : ''}</span></li>`).join('')}</ol>
+      <p class="small"><a href="#/digest">Full digest →</a></p>`;
+  }).catch(() => { const box = root.querySelector('#digest-card'); if (box) box.innerHTML = ''; });
   latestTechEvents(6).then((evs) => {
     const box = root.querySelector('#tech-updates');
     if (!box) return;
