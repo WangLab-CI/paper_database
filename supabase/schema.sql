@@ -567,6 +567,12 @@ create policy updates_delete on public.project_updates for delete to authenticat
   using (public.is_admin() or (public.is_member() and author_id = auth.uid()));
 
 grant select, insert, update, delete on all tables in schema public to authenticated;
+-- The secret (service_role) key is used by the GitHub jobs (weekly digest copy, daily tracker).
+-- It bypasses Row Level Security but still needs table privileges, which newer Supabase
+-- projects no longer grant automatically.
+grant usage on schema public to service_role;
+grant select, insert, update, delete on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to service_role;
 grant usage, select on all sequences in schema public to authenticated;
 revoke insert, update, delete on public.project_versions from authenticated;
 revoke insert, update on public.digests, public.digest_items from authenticated;

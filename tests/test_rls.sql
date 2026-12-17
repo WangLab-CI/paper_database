@@ -102,4 +102,10 @@ do $$ begin
   exception when insufficient_privilege then null; end;
 end $$;
 reset role;
+-- the jobs' secret key (service_role) can write the digest and products
+set role service_role;
+insert into digests(window_start, window_end, title) values ('2026-12-10','2026-12-16','job write');
+insert into digest_items(digest_id, rank, external_id, title) select id, 1, 'x', 't' from digests where title = 'job write';
+update products set page_hash = 'h';
+reset role;
 \echo ALL RLS TESTS PASSED
