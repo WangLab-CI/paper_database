@@ -408,3 +408,8 @@ ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px;
 .tm-into { display: flex; gap: 6px; align-items: center; margin: 0; white-space: nowrap; }
 .tm-into input { width: 16em; }
 @media (max-width: 640px) { .tm-row { flex-wrap: wrap; } .tm-into input { width: 100%; } }
+.tc-backup { gap: 6px; margin: 0 12px 0 0; font-weight: normal; }
+.tag-sugg { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; align-items: center; }
+.tag-pick.sugg { border-style: solid; border-color: var(--accent); }
+.tag-pick.sugg.new { border-style: dashed; }
+.tag-pick small { opacity: .7; font-size: .85em; }

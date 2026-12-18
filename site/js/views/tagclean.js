@@ -18,7 +18,7 @@ export async function tagCleanView(root, { params = {} } = {}) {
     <div class="crumbs"><a href="#/admin">Admin</a> /</div>
     <h1>Tag clean-up</h1>
     <p class="muted">${counts.length} tags in use. Nothing changes until you press the button at the bottom and confirm;
-      a backup of the old tags downloads first. ${isAdmin ? '' : '<b>Only admins can change tags.</b>'}</p>
+      tick “Download a backup” there if you want a file of the old tags. ${isAdmin ? '' : '<b>Only admins can change tags.</b>'}</p>
     <div class="tabs flat"><a href="#/tags?tab=merge" class="${tab === 'merge' ? 'active' : ''}">Merge duplicates</a>
       <a href="#/tags?tab=remove" class="${tab === 'remove' ? 'active' : ''}">Remove non-informative tags</a></div>
     <div id="tc-body"></div>`;
@@ -29,7 +29,7 @@ export async function tagCleanView(root, { params = {} } = {}) {
 }
 
 // Apply `change(tags) -> newTags | null` to every row of `tables`, after confirmation.
-async function applyToRows({ tables, change, describe, backupName, btn, prog, busy }) {
+async function applyToRows({ tables, change, describe, backupName, btn, prog, busy, backup = false }) {
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = 'Checking…';
   try {
@@ -42,10 +42,10 @@ async function applyToRows({ tables, change, describe, backupName, btn, prog, bu
     const where = [`${n('papers')} papers`, `${n('projects')} projects`, `${n('products')} products`, tables.includes('fields') ? `${n('fields')} saved fields` : '']
       .filter(Boolean).join(', ');
     if (!hits.length) { toast('No paper, project or product carries these tags.', 'error'); btn.disabled = false; btn.textContent = label; return false; }
-    if (!(await confirmDialog(`${describe} This changes ${where}. A backup file of the old tags will download first.`))) {
+    if (!(await confirmDialog(`${describe} This changes ${where}.${backup ? ' A backup file of the old tags will download first.' : ''}`))) {
       btn.disabled = false; btn.textContent = label; return false;
     }
-    download(`${backupName}-${new Date().toISOString().slice(0, 10)}.json`,
+    if (backup) download(`${backupName}-${new Date().toISOString().slice(0, 10)}.json`,
       JSON.stringify({ change: describe, rows: hits.map(({ table, id, tags }) => ({ table, id, tags })) }, null, 1), 'application/json');
     prog.hidden = false; prog.max = hits.length; prog.value = 0;
     btn.textContent = busy;
@@ -84,7 +84,8 @@ function mergePane(body, counts, isAdmin, again) {
         <label>Into <input name="manualInto" placeholder="the tag to keep (existing or new)"></label>
       </section>
       <div class="card row wrap tc-bar"><span id="tm-sum"></span>
-        ${isAdmin ? '<button class="primary" id="tm-go">Merge ticked tags</button>' : ''}</div>
+        ${isAdmin ? `<span class="row"><label class="row small tc-backup"><input type="checkbox" name="backup"> Download a backup of the old tags (JSON)</label>
+          <button class="primary" id="tm-go">Merge ticked tags</button></span>` : ''}</div>
       <progress id="tm-prog" hidden></progress>
     </form>`;
   const form = body.querySelector('#tm');
@@ -96,7 +97,7 @@ function mergePane(body, counts, isAdmin, again) {
       if (into) for (const t of c.tags) if (t.tag !== into) map.set(t.tag, into);
     }
     const into = parseTags(form.manualInto.value)[0];
-    if (into) for (const t of readTags(form, 'manual')) if (t !== into) map.set(t, into);
+    if (into) for (const t of withCase(readTags(form, 'manual'), counts)) if (t !== into) map.set(t, into);
     // a target that is itself being merged away follows its own target
     for (const [k, v] of map) { let x = v, guard = 0; while (map.has(x) && guard++ < 10) x = map.get(x); map.set(k, x); }
     return map;
@@ -120,7 +121,7 @@ function mergePane(body, counts, isAdmin, again) {
     const done = await applyToRows({
       tables: [...ROW_TABLES, 'fields'], change: (tags) => renameTags(tags, map),
       describe: `Merge ${map.size} tags: ${text}.`, backupName: 'tag-merge-backup',
-      btn: form.querySelector('#tm-go'), prog: form.querySelector('#tm-prog'), busy: 'Merging…',
+      btn: form.querySelector('#tm-go'), prog: form.querySelector('#tm-prog'), busy: 'Merging…', backup: form.backup.checked,
     });
     if (done) again();
   };
@@ -131,8 +132,8 @@ function removePane(body, counts, isAdmin, again) {
   const groups = reviewTags(counts);
   const flagged = groups.reduce((n, g) => n + g.tags.length, 0);
   body.innerHTML = `
-    <p class="muted"><b>${flagged}</b> tags look non-informative.</p>
-    ${flagged ? `<form id="tc">
+    <p class="muted"><b>${flagged}</b> tags look non-informative. You can also type or pick any other tags to remove at the bottom.</p>
+    <form id="tc">
       ${groups.map((g) => `<section class="card tc-group">
         <label class="row tc-head"><input type="checkbox" data-group="${g.key}" ${g.on ? 'checked' : ''}>
           <b>${esc(g.label)}</b> <span class="muted">&nbsp;· ${g.tags.length} tags · ${sum(g.tags, 'papers')} paper tags</span></label>
@@ -140,19 +141,23 @@ function removePane(body, counts, isAdmin, again) {
         <div class="tc-tags">${g.tags.map((t) => `<label class="tc-tag"><input type="checkbox" name="t" value="${esc(t.tag)}" data-g="${g.key}" ${g.on ? 'checked' : ''}>
           ${esc(t.tag)} <span class="muted small">${t.papers}${t.projects ? ` + ${t.projects} proj.` : ''}</span></label>`).join('')}</div>
       </section>`).join('')}
+      <section class="card">
+        <h3>Remove other tags</h3>
+        <label>Tags to remove ${tagInputHtml('manualRemove', [], counts)}</label>
+      </section>
       <div class="card row wrap tc-bar"><span id="tc-sum"></span>
-        ${isAdmin ? '<button class="primary danger" id="tc-go">Remove ticked tags</button>' : ''}</div>
+        ${isAdmin ? `<span class="row"><label class="row small tc-backup"><input type="checkbox" name="backup"> Download a backup of the old tags (JSON)</label>
+          <button class="primary danger" id="tc-go">Remove tags</button></span>` : ''}</div>
       <progress id="tc-prog" hidden></progress>
-    </form>` : '<div class="card">No non-informative tags found.</div>'}`;
-  if (!flagged) return;
+    </form>`;
 
   const form = body.querySelector('#tc');
-  const ticked = () => [...form.querySelectorAll('input[name=t]:checked')].map((b) => b.value);
+  const ticked = () => [...new Set([...form.querySelectorAll('input[name=t]:checked')].map((b) => b.value).concat(withCase(readTags(form, 'manualRemove'), counts)))];
   const byTag = new Map(counts.map((c) => [c.tag, c]));
   const summary = () => {
     const t = ticked();
     const uses = t.reduce((n, x) => n + (byTag.get(x)?.n_papers || 0), 0);
-    form.querySelector('#tc-sum').innerHTML = `<b>${t.length}</b> tags ticked · used ${uses} times on papers`;
+    form.querySelector('#tc-sum').innerHTML = `<b>${t.length}</b> tags to remove · used ${uses} times on papers`;
     const go = form.querySelector('#tc-go'); if (go) go.disabled = !t.length;
   };
   form.querySelectorAll('[data-group]').forEach((g) => (g.onchange = () => {
@@ -164,6 +169,8 @@ function removePane(body, counts, isAdmin, again) {
     head.checked = all.every((x) => x.checked); head.indeterminate = !head.checked && all.some((x) => x.checked);
     summary();
   }));
+  form.addEventListener('input', summary);
+  form.addEventListener('click', () => setTimeout(summary, 0));   // tag-picker chips
   summary();
 
   form.onsubmit = async (e) => {
@@ -174,10 +181,16 @@ function removePane(body, counts, isAdmin, again) {
     const done = await applyToRows({
       tables: ROW_TABLES, change: (tags) => withoutTags(tags, drop),
       describe: `Remove ${drop.size} tags (${list}).`, backupName: 'tag-backup',
-      btn: form.querySelector('#tc-go'), prog: form.querySelector('#tc-prog'), busy: 'Removing…',
+      btn: form.querySelector('#tc-go'), prog: form.querySelector('#tc-prog'), busy: 'Removing…', backup: form.backup.checked,
     });
     if (done) again();
   };
 }
 
 const sum = (a, k) => a.reduce((n, x) => n + (x[k] || 0), 0);
+
+// Typed tags are lower-cased; also catch stored spellings that differ only in case ("Humans").
+function withCase(typed, counts) {
+  const want = new Set(typed.map((t) => t.toLowerCase()));
+  return [...new Set([...typed, ...counts.map((c) => c.tag).filter((t) => want.has(String(t).toLowerCase()))])];
+}

@@ -232,17 +232,19 @@ try {
     `@article{a, title={TP53 loss drives organoid fitness}, doi={10.1000/a}, year=2021}
      @article{b, title={New paper on CAR-T}, author={Wang, G and Li, X}, journal={Science}, year={2025}, keywords={car-t, immunotherapy}, doi={10.9999/new}}
      @article{c, title={Another with organoids}, author={Kim, H}, year={2022}, keywords={organoids}}
-     @article{d, title={Needs a PMID}, author={Roe, J}, year={2023}, doi={10.5555/needs-pmid}}`) });
+     @article{d, title={Needs a PMID in organoids}, author={Roe, J}, year={2023}, doi={10.5555/needs-pmid}, keywords={Humans, Tumour Organoid}}`) });
   await page.waitForSelector('#go');
   const summary = await page.locator('#bulk-out p').first().innerText();
   if (!/4 references parsed · 3 new/.test(summary.replace(/\s+/g, ' '))) throw new Error('bad import summary: ' + summary);
   const cov = (await page.locator('#bulk-out p:has-text("Identifiers in the file")').innerText()).replace(/\s+/g, ' ');
   if (!/3 with DOI · 0 with PMID · 1 with neither/.test(cov)) throw new Error('coverage: ' + cov);
+  await page.waitForSelector('#bulk-opts input[name=sugg][value="organoids"]:checked');      // lab tag found in a title
   await page.fill('#bulk-opts [name=tags]', 'zotero');
   await page.click('#go');
   await page.waitForSelector('#bulk-out .import-report');
   await page.waitForSelector('.import-report:has-text("Identifiers completed: 1 PMIDs")');
   const filled = await page.evaluate(() => window.__MOCK_DB__.papers.find((p) => p.doi === '10.5555/needs-pmid'));
+  if ([...filled.tags].sort().join() !== 'organoids,tumour organoid,zotero') throw new Error('import tags: ' + filled.tags.join());
   if (filled.pmid !== '39999999' || filled.pmcid !== 'PMC777' || filled.epmc_id !== 'MED:39999999') throw new Error('ids not completed: ' + JSON.stringify(filled));
   await page.click('#ids-go');
   await page.waitForSelector('#ids-out:has-text("Done:")');
@@ -621,7 +623,7 @@ try {
       topics: ['spatial omics'], summary: 'Summary ' + rank, why_relevant: 'Why ' + rank, watched_authors: [], created_at: now, ...extra });
     D.digest_items.push(
       it(1, 'Tumour niches mapped by spatial transcriptomics', 'Fibroblast niche organisation in tumours.', { doi: '10.1093/nar/gkad999', watched_authors: ['Bo Chen'] }),
-      it(2, 'Chromatin tracing in neurons', 'Imaging of chromatin in the brain.', { topics: ['DNA/chromatin imaging'], doi: '10.1016/j.cell.2024.01.012' }),
+      it(2, 'Chromatin tracing in neurons', 'Imaging of chromatin in the brain and in organoids.', { topics: ['DNA/chromatin imaging'], doi: '10.1016/j.cell.2024.01.012' }),
       it(3, 'A new organoid biobank', 'Organoids from 100 patients.', { topics: ['cancer biology'], is_preprint: false, venue: 'Cell', doi: '10.1000/a' }),
     );
   });
@@ -640,14 +642,17 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.digest-list > li').length === 3);
   await page.click('.digest-list li:has-text("Chromatin tracing") .dg-add');
   await page.waitForSelector('.modal .add-dlg');
+  // suggestions: the lab's existing tag found in the abstract comes before new ones
+  const sugg = await page.evaluate(() => [...document.querySelectorAll('.modal .tag-sugg .tag-pick')].map((b) => b.dataset.t + (b.classList.contains('new') ? '(new)' : '')));
+  if (sugg[0] !== 'organoids') throw new Error('existing lab tag should be suggested first: ' + sugg.join(', '));
   const tv = await page.inputValue('.modal [name=tags]');
   if (tv.includes('digest') || !tv.toLowerCase().includes('dna/chromatin imaging')) throw new Error('default tags wrong: ' + tv);
   // existing tags are offered as chips; typing filters them, a click adds one
   await page.waitForSelector('.modal .tag-picks .tag-pick');
   await page.fill('.modal [name=tags]', 'dna/chromatin imaging, orga');
   await page.dispatchEvent('.modal [name=tags]', 'input');
-  await page.waitForFunction(() => [...document.querySelectorAll('.modal .tag-pick')].every((b) => b.dataset.t.includes('orga')));
-  await page.click('.modal .tag-pick[data-t="organoids"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.modal .tag-picks .tag-pick')].every((b) => b.dataset.t.includes('orga')));
+  await page.click('.modal .tag-picks .tag-pick[data-t="organoids"]');
   if (await page.inputValue('.modal [name=tags]') !== 'dna/chromatin imaging, organoids, ') throw new Error('tag pick did not add: ' + await page.inputValue('.modal [name=tags]'));
   // a new project can be created from the dialog
   await page.selectOption('.modal [name=project]', '__new');
@@ -809,7 +814,7 @@ try {
   await page.evaluate(() => {
     const D = window.__MOCK_DB__, t = new Date().toISOString();
     D.papers.push({ id: 'tc-1', title: 'Tag clean-up paper one', authors: 'Z, A', year: 2020, tags: ['humans', 'animals', 'tp53', 'journal article'], added_by: D.profiles[0].id, created_at: t, updated_at: t },
-      { id: 'tc-2', title: 'Tag clean-up paper two', authors: 'Z, B', year: 2021, tags: ['mice', 'aged', 'organoids'], added_by: D.profiles[0].id, created_at: t, updated_at: t });
+      { id: 'tc-2', title: 'Tag clean-up paper two', authors: 'Z, B', year: 2021, tags: ['mice', 'aged', 'organoids', 'junk-tag'], added_by: D.profiles[0].id, created_at: t, updated_at: t });
   });
   await go('#/admin');
   await page.click('a:has-text("Tag clean-up")');
@@ -820,8 +825,11 @@ try {
   if (await page.locator('.tc-tag input[value="tp53"], .tc-tag input[value="organoids"]').count()) throw new Error('meaningful tags flagged');
   if (await page.isChecked('.tc-group:has-text("Source labels") input[data-group]').catch(() => false)) throw new Error('source labels ticked by default');
   await page.uncheck('.tc-tag input[value="mice"]');                     // keep one on purpose
+  await page.fill('#tc [name=manualRemove]', 'junk-tag, ');               // and remove one by hand
+  await page.dispatchEvent('#tc [name=manualRemove]', 'input');
   await page.click('#tc-go');
   await page.waitForSelector('.modal:has-text("changes 2 papers")');
+  if (await page.locator('.modal:has-text("backup")').count()) throw new Error('backup should be off by default');
   await page.click('.modal [data-a=yes]');
   await page.waitForFunction(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tc-1').tags.join() === 'tp53');
   const t2 = await page.evaluate(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tc-2').tags.join());

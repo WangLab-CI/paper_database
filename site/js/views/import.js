@@ -1,5 +1,6 @@
 import { sb, state, check, fetchAll, findExisting, cleanPaper, allTags } from '../db.js';
 import { informativeTags } from '../tagclean.js';
+import { tagIndex, suggestTags, techTerms, toExistingSpelling } from '../tagsuggest.js';
 import { esc, toast, fail, authorsShort, parseTags, normalizeDoi, RELATIONS } from '../util.js';
 import { lookup, searchLiterature, parseIdentifier } from '../metadata.js';
 import { parseReferences } from '../bibtex.js';
@@ -108,11 +109,29 @@ export async function importView(root, { params }) {
       const text = await file.text();
       const recs = parseReferences(text, file.name).map(cleanPaper).filter((r) => r.title && r.title !== '(untitled)');
       bo.innerHTML = '<div class="loading">Matching against the library…</div>';
-      const [existing, projects] = await Promise.all([
+      const [existing, projects, tagRows] = await Promise.all([
         fetchAll('papers', 'id,title,tags,' + FILLABLE.join(',')),
         sb.from('projects').select('id,title,status').neq('status', 'archived').order('updated_at', { ascending: false }).then(check),
+        allTags().catch(() => []),
       ]);
       const plan = planImport(recs, existing);
+      // tag suggestions for new papers: lab tags named in the title or matching a file keyword
+      // or technology (abstract-only mentions are too loose for a whole file), and new technology tags
+      const index = tagIndex(tagRows);
+      const suggFor = new Map();
+      const tally = (m, t) => m.set(t, (m.get(t) || 0) + 1);
+      const labTally = new Map(), newTally = new Map();
+      plan.forEach((x, i) => {
+        if (x.status !== 'new') return;
+        const sg = suggestTags(x.rec, index, { keywords: x.rec.tags || [], techs: techTerms(x.rec), maxExisting: 6, maxNew: 3 })
+          .filter((g) => (g.existing ? g.strong : g.why === 'technology'));
+        const have = new Set(toExistingSpelling(x.rec.tags || [], index).map((t) => t.toLowerCase()));
+        const add = sg.filter((g) => !have.has(g.tag.toLowerCase()));
+        suggFor.set(i, add);
+        add.forEach((g) => tally(g.existing ? labTally : newTally, g.tag));
+      });
+      const sortTally = (m) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const nMapped = new Set(plan.flatMap((x) => (x.rec.tags || []).filter((t) => toExistingSpelling([t], index)[0] !== t))).size;
       const n = (st) => plan.filter((x) => x.status === st).length;
       const nNew = n('new'), nEx = n('existing'), nRep = n('repeat');
       const statusCell = (x) => (x.status === 'new' ? '<span class="pill new">new</span>'
@@ -136,6 +155,15 @@ export async function importView(root, { params }) {
             <label class="row"><input type="checkbox" name="fileTags"> Also add the file's keywords to papers already in the library</label>
             <label class="row"><input type="checkbox" name="dropUseless" checked> Skip non-informative keywords: MeSH check tags (Animals, Humans, Mice, Male, Aged…),
               publication types, funding labels, countries${(() => { const n = new Set(plan.flatMap((x) => (x.rec.tags || []).filter((t) => !informativeTags([t]).length))).size; return n ? ` <span class="muted">(${n} distinct in this file)</span>` : ''; })()}</label>
+          </fieldset>
+          <fieldset><legend>Suggested tags for the ${nNew} new papers</legend>
+            <label class="row"><input type="checkbox" name="labSpelling" checked> Use the lab's existing spelling for file keywords
+              ${nMapped ? `<span class="muted">(${nMapped} keywords match an existing tag, e.g. “Tumour microenvironment” → “tumor microenvironment”)</span>` : ''}</label>
+            ${labTally.size ? `<p class="small">Existing lab tags found in a paper's title, keywords or methods. Each is added only to the papers it was found in:</p>
+              <div class="tc-tags">${sortTally(labTally).map(([t, n]) => `<label class="tc-tag"><input type="checkbox" name="sugg" value="${esc(t)}" checked> ${esc(t)} <span class="muted small">${n}</span></label>`).join('')}</div>` : ''}
+            ${newTally.size ? `<p class="small">New tags for technologies named in the papers (not yet lab tags; tick to add):</p>
+              <div class="tc-tags">${sortTally(newTally).map(([t, n]) => `<label class="tc-tag"><input type="checkbox" name="sugg" value="${esc(t)}"> ${esc(t)} <span class="muted small">${n}</span></label>`).join('')}</div>` : ''}
+            ${!labTally.size && !newTally.size ? '<p class="muted small">No existing lab tags or named technologies found in the new papers.</p>' : ''}
           </fieldset>
           <fieldset><legend>Link to project / idea</legend>
             <div class="row wrap">
@@ -170,6 +198,12 @@ export async function importView(root, { params }) {
         prog.hidden = false;
         const extra = parseTags(form.tags.value);
         if (form.dropUseless.checked) for (const x of plan) x.rec.tags = informativeTags(x.rec.tags);
+        if (form.labSpelling.checked) for (const x of plan) x.rec.tags = toExistingSpelling(x.rec.tags, index);
+        const pickedSugg = new Set([...form.querySelectorAll('input[name=sugg]:checked')].map((b) => b.value));
+        for (const [i, sg] of suggFor) {
+          const add = sg.filter((g) => pickedSugg.has(g.tag)).map((g) => g.tag);
+          if (add.length) plan[i].rec.tags = [...new Set([...(plan[i].rec.tags || []), ...add])];
+        }
         const report = { inserted: 0, updated: 0, unchanged: 0, linked: 0, failed: [], ids: null };
         try {
           // 0. complete identifiers (new papers, and matched papers whose library copy lacks them)

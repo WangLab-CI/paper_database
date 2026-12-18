@@ -31,11 +31,15 @@ export function confirmDialog(message) {
 // Comma-separated tag input. Existing tags are shown as clickable chips below it
 // (most used first, filtered by what is being typed); a click adds or removes one.
 // allTags: tag names, or tag_counts rows ({ tag, n_papers, n_projects }).
-export function tagInputHtml(name, tags = [], allTags = []) {
+// opts.suggested: [{ tag, existing, n, why }] shown first as “Suggested for this paper”.
+export function tagInputHtml(name, tags = [], allTags = [], { suggested = [] } = {}) {
   const names = (allTags || []).map((t) => (typeof t === 'string' ? { tag: t, n: 0 } : { tag: t.tag, n: (t.n_papers || 0) + (t.n_projects || 0) }))
     .filter((t) => t.tag).sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag));
   return `<span class="tag-field"><input name="${name}" class="tag-input" value="${esc((tags || []).length ? tags.join(', ') + ', ' : '')}"
             placeholder="e.g. tp53, organoids, spatial transcriptomics" autocomplete="off">
+          ${suggested.length ? `<span class="tag-sugg"><span class="muted small">Suggested for this paper:</span>
+            ${suggested.map((x) => `<button type="button" class="tag-pick sugg ${x.existing ? '' : 'new'}" data-t="${esc(x.tag)}"
+              title="${x.existing ? `Lab tag used ${x.n}×` : 'New tag'} · found in ${esc(x.why)}">${esc(x.tag)}${x.existing ? '' : ' <small>new</small>'}</button>`).join(' ')}</span>` : ''}
           ${names.length ? `<span class="tag-picks" data-tags="${esc(JSON.stringify(names.map((t) => t.tag)))}"></span>` : ''}
           <small class="muted">Comma-separated, or click existing tags below. Tags become concept nodes in the graph.</small></span>`;
 }
@@ -43,7 +47,10 @@ export function tagInputHtml(name, tags = [], allTags = []) {
 const PICK_MAX = 40;
 function renderPicks(field) {
   const input = field.querySelector('.tag-input'); const box = field.querySelector('.tag-picks');
-  if (!input || !box) return;
+  if (!input) return;
+  const now = new Set(parseTags(input.value));
+  field.querySelectorAll('.tag-sugg .tag-pick').forEach((b) => b.classList.toggle('on', now.has(b.dataset.t.toLowerCase())));
+  if (!box) return;
   let all; try { all = JSON.parse(box.dataset.tags || '[]'); } catch { all = []; }
   const parts = input.value.split(/[,;]/);
   const frag = (parts[parts.length - 1] || '').trim().toLowerCase();

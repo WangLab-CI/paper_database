@@ -51,10 +51,15 @@ export async function addPaperDialog(cand, { tags = [], onDone = () => {} } = {}
     sb.from('fields').select('id,name,paper_ids,excluded_ids').order('name').then(check).catch(() => []),
     allTags().catch(() => []),
   ]);
+  // suggest tags: the lab's existing tags first (same term in title/abstract/keywords), then new ones
+  const { tagIndex, suggestTags, techTerms, toExistingSpelling } = await import('../tagsuggest.js');
+  const index = tagIndex(tagNames);
+  const suggested = suggestTags(cand, index, { keywords: [...tags, ...(cand.tags || [])], techs: techTerms(cand) });
+  const prefill = [...new Set([...toExistingSpelling(tags, index), ...suggested.filter((x) => x.existing && x.strong).slice(0, 4).map((x) => x.tag)])];
   const m = modal('Add to library', `<form class="add-dlg">
     <p><b>${esc(cand.title || '(untitled)')}</b><br><span class="meta">${esc(authorsShort(cand.authors || ''))} ${cand.year || ''}
       ${cand.journal ? '· <i>' + esc(cand.journal) + '</i>' : ''}${cand.doi ? ' · ' + esc(cand.doi) : ''}</span></p>
-    <label>Tags ${tagInputHtml('tags', tags, tagNames)}</label>
+    <label>Tags ${tagInputHtml('tags', prefill, tagNames, { suggested })}</label>
     <div class="grid-2">
       <label>Link to project / idea<select name="project"><option value="">—</option><option value="__new">＋ New project / idea…</option>${projects.map((p) => `<option value="${p.id}">${esc(p.title)} (${p.status})</option>`).join('')}</select></label>
       <label>Relation<select name="relation">${RELATIONS.map((r) => `<option>${r}</option>`).join('')}</select></label>
