@@ -805,6 +805,29 @@ try {
   if (left) throw new Error('papers not deleted');
   ok('delete papers from the list and the paper page');
 
+  // ---- tag clean-up: review non-informative tags, remove only the ticked ones
+  await page.evaluate(() => {
+    const D = window.__MOCK_DB__, t = new Date().toISOString();
+    D.papers.push({ id: 'tc-1', title: 'Tag clean-up paper one', authors: 'Z, A', year: 2020, tags: ['humans', 'animals', 'tp53', 'journal article'], added_by: D.profiles[0].id, created_at: t, updated_at: t },
+      { id: 'tc-2', title: 'Tag clean-up paper two', authors: 'Z, B', year: 2021, tags: ['mice', 'aged', 'organoids'], added_by: D.profiles[0].id, created_at: t, updated_at: t });
+  });
+  await go('#/admin');
+  await page.click('a:has-text("Tag clean-up")');
+  await page.waitForSelector('.tc-group:has-text("Organism / species") input[value="humans"]');
+  await page.waitForSelector('.tc-group:has-text("Age / sex") input[value="aged"]');
+  await page.waitForSelector('.tc-group:has-text("Publication types") input[value="journal article"]');
+  if (await page.locator('.tc-tag input[value="tp53"], .tc-tag input[value="organoids"]').count()) throw new Error('meaningful tags flagged');
+  if (await page.isChecked('.tc-group:has-text("Source labels") input[data-group]').catch(() => false)) throw new Error('source labels ticked by default');
+  await page.uncheck('.tc-tag input[value="mice"]');                     // keep one on purpose
+  await page.click('#tc-go');
+  await page.waitForSelector('.modal:has-text("from 2 papers")');
+  await page.click('.modal [data-a=yes]');
+  await page.waitForFunction(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tc-1').tags.join() === 'tp53');
+  const t2 = await page.evaluate(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tc-2').tags.join());
+  if (t2 !== 'mice,organoids') throw new Error('tag clean-up removed the wrong tags: ' + t2);
+  await shot('tag-cleanup');
+  ok('tag clean-up: review groups, untick, remove from papers');
+
   // XSS: note body script must not be in DOM as element
   await go('#/papers');
   const scripts = await page.evaluate(() => [...document.querySelectorAll('#app script')].length);

@@ -395,3 +395,10 @@ ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px;
 .danger-text:hover { border-color: var(--danger); }
 .paper-detail .page-head { align-items: flex-start; }
 .paper-detail .page-head h1 { flex: 1; min-width: 0; }
+
+/* tag clean-up */
+.tc-group { margin-bottom: 12px; }
+.tc-head { gap: 8px; align-items: center; }
+.tc-tags { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 14em; overflow-y: auto; }
+.tc-tag { display: inline-flex; gap: 5px; align-items: center; font-size: .92em; margin: 0; font-weight: normal; }
+.tc-bar { justify-content: space-between; align-items: center; position: sticky; bottom: 8px; }

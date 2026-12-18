@@ -1,4 +1,5 @@
 import { sb, state, check, fetchAll, findExisting, cleanPaper, allTags } from '../db.js';
+import { informativeTags } from '../tagclean.js';
 import { esc, toast, fail, authorsShort, parseTags, normalizeDoi, RELATIONS } from '../util.js';
 import { lookup, searchLiterature, parseIdentifier } from '../metadata.js';
 import { parseReferences } from '../bibtex.js';
@@ -133,6 +134,8 @@ export async function importView(root, { params }) {
           <fieldset><legend>Tags</legend>
             <label>Add these tags to <b>all ${nNew + nEx}</b> papers <input name="tags" placeholder="e.g. zotero, telomere-review"></label>
             <label class="row"><input type="checkbox" name="fileTags"> Also add the file's keywords to papers already in the library</label>
+            <label class="row"><input type="checkbox" name="dropUseless" checked> Skip non-informative keywords: MeSH check tags (Animals, Humans, Mice, Male, Aged…),
+              publication types, funding labels, countries${(() => { const n = new Set(plan.flatMap((x) => (x.rec.tags || []).filter((t) => !informativeTags([t]).length))).size; return n ? ` <span class="muted">(${n} distinct in this file)</span>` : ''; })()}</label>
           </fieldset>
           <fieldset><legend>Link to project / idea</legend>
             <div class="row wrap">
@@ -166,6 +169,7 @@ export async function importView(root, { params }) {
         const prog = form.querySelector('#prog');
         prog.hidden = false;
         const extra = parseTags(form.tags.value);
+        if (form.dropUseless.checked) for (const x of plan) x.rec.tags = informativeTags(x.rec.tags);
         const report = { inserted: 0, updated: 0, unchanged: 0, linked: 0, failed: [], ids: null };
         try {
           // 0. complete identifiers (new papers, and matched papers whose library copy lacks them)

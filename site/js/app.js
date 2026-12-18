@@ -7,6 +7,7 @@ import { projectsView, projectView } from './views/projects.js';
 import { graphView } from './views/graph.js';
 import { importView } from './views/import.js';
 import { adminView, meView } from './views/admin.js';
+import { tagCleanView } from './views/tagclean.js';
 import { insightsView } from './views/insights.js';
 import { analyzeView } from './views/analyze.js';
 import { digestView } from './views/digest.js';
@@ -45,6 +46,7 @@ const routes = [
   [/^\/tech\/([\w-]+)$/, productView, 'tech'],
   [/^\/import$/, importView, 'import'],
   [/^\/admin$/, adminView, 'admin'],
+  [/^\/tags$/, tagCleanView, 'admin'],
   [/^\/access$/, accessView, 'access'],
   [/^\/me$/, meView, ''],
 ];

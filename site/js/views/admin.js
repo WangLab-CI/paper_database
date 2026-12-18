@@ -16,7 +16,7 @@ export async function adminView(root) {
   const pending = profiles.filter((p) => p.role === 'pending');
 
   root.innerHTML = `
-    <h1>Admin</h1>
+    <div class="page-head"><h1>Admin</h1><a class="button" href="#/tags">🏷 Tag clean-up</a></div>
     ${pending.length ? `<section class="card notice-card"><h2>Waiting for access (${pending.length})</h2>
       <ul class="list">${pending.map((p) => `<li>${esc(p.full_name || '')} <b>${esc(p.email)}</b> <span class="muted">signed in ${fmtDate(p.created_at)}</span>
         <button class="small primary" data-approve="${esc(p.email)}">Approve as member</button></li>`).join('')}</ul></section>` : ''}

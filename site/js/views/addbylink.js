@@ -1,5 +1,6 @@
 // Shared: resolve a DOI / PMID / article link to a record (letting the user pick
 // when only a search matched), then find-or-create the library paper.
+import { informativeTags } from '../tagclean.js';
 import { sb, check, cleanPaper, findExisting } from '../db.js';
 import { esc } from '../util.js';
 import { lookupAny, lookup } from '../metadata.js';
@@ -28,7 +29,7 @@ export async function resolveInput(input) {
 
 // Returns { id, title, existed }
 export async function findOrCreatePaper(rec, extraTags = []) {
-  const p = cleanPaper({ ...rec, tags: [...new Set([...(rec.tags || []), ...extraTags])] });
+  const p = cleanPaper({ ...rec, tags: [...new Set([...informativeTags(rec.tags), ...extraTags])] });
   const ex = await findExisting(p);
   if (ex) return { id: ex.id, title: ex.title, existed: true };
   const row = check(await sb.from('papers').insert(p).select('id,title').single());
