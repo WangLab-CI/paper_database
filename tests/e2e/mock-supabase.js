@@ -187,7 +187,8 @@ class Q {
       rows = this.matchRows();
       DB[this.t] = DB[this.t].filter((r) => !rows.includes(r));
       if (this.t === 'allowlist') rows.forEach((a) => DB.profiles.filter((p) => p.email === a.email).forEach((p) => (p.role = 'pending')));
-      return { data: null, error: null };
+      if (this.t === 'papers') DB.project_papers = DB.project_papers.filter((l) => !rows.some((r) => r.id === l.paper_id));   // on delete cascade
+      return { data: this.returning ? rows.map((r) => project(r, this.t, this.cols)) : null, error: null };
     }
   }
   finish(out, count = null) {

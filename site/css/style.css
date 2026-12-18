@@ -391,3 +391,7 @@ ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px;
   background: transparent; color: inherit; cursor: pointer; line-height: 1.6; }
 .tag-pick:hover { border-color: var(--accent); background: var(--hover); }
 .tag-pick.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.danger-text { color: var(--danger); }
+.danger-text:hover { border-color: var(--danger); }
+.paper-detail .page-head { align-items: flex-start; }
+.paper-detail .page-head h1 { flex: 1; min-width: 0; }

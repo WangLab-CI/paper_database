@@ -786,6 +786,25 @@ try {
   await page.waitForSelector('#user-name:has-text("Renamed PI")');
   ok('profile rename');
 
+  // ---- delete papers: from the list and from a paper's page
+  await page.evaluate(() => {
+    const D = window.__MOCK_DB__, t = new Date().toISOString();
+    D.papers.push({ id: 'del-1', title: 'Paper to delete from list', authors: 'X, A', year: 2020, tags: [], added_by: D.profiles[0].id, created_at: t, updated_at: t },
+      { id: 'del-2', title: 'Paper to delete from page', authors: 'Y, B', year: 2021, tags: [], added_by: D.profiles[0].id, created_at: t, updated_at: t });
+  });
+  await go('#/papers?q=' + encodeURIComponent('to delete'));
+  await page.waitForSelector('.paper-row:has-text("Paper to delete from list") [data-del]');
+  await page.click('.paper-row:has-text("Paper to delete from list") [data-del]');
+  await page.click('.modal [data-a=yes]');
+  await page.waitForSelector('.paper-row:has-text("Paper to delete from list")', { state: 'detached' });
+  await go('#/paper/del-2');
+  await page.click('#del');
+  await page.click('.modal [data-a=yes]');
+  await page.waitForFunction(() => location.hash.startsWith('#/papers'));
+  const left = await page.evaluate(() => window.__MOCK_DB__.papers.filter((p) => p.id.startsWith('del-')).length);
+  if (left) throw new Error('papers not deleted');
+  ok('delete papers from the list and the paper page');
+
   // XSS: note body script must not be in DOM as element
   await go('#/papers');
   const scripts = await page.evaluate(() => [...document.querySelectorAll('#app script')].length);

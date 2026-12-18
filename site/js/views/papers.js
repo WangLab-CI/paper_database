@@ -5,6 +5,20 @@ import { toBibtex } from '../bibtex.js';
 
 const PAGE = 50;
 
+const canDeletePaper = (p) => state.profile?.role === 'admin' || p.added_by === state.user.id;
+
+// Delete a paper after confirmation. Returns true when it is gone. The database only
+// lets admins and the person who added a paper delete it, so check a row came back.
+async function deletePaper(p) {
+  if (!(await confirmDialog(`Delete “${p.title}” from the library? Its notes, project links and citation links are removed for everyone. This cannot be undone.`))) return false;
+  try {
+    const gone = check(await sb.from('papers').delete().eq('id', p.id).select('id'));
+    if (!gone.length) throw new Error('Not deleted: only an admin or the person who added this paper can delete it.');
+    toast('Paper deleted', 'ok');
+    return true;
+  } catch (err) { fail(err, 'Delete'); return false; }
+}
+
 // =================================================================== list
 export async function papersView(root, { params }) {
   const q = params.q || '', tag = params.tag || '', sort = params.sort || 'added', rs = params.rs || '';
@@ -64,6 +78,11 @@ export async function papersView(root, { params }) {
   f.onsubmit = (e) => { e.preventDefault(); go({ q: f.q.value.trim(), sort: f.sort.value, rs: f.rs.value }); };
   f.sort.onchange = f.rs.onchange = () => f.requestSubmit();
 
+  root.querySelectorAll('[data-del]').forEach((b) => (b.onclick = async () => {
+    const p = rows.find((x) => x.id === b.dataset.del);
+    if (p && (await deletePaper(p))) b.closest('.paper-row').remove();
+  }));
+
   root.querySelector('#export').onclick = async () => {
     try {
       const all = [];
@@ -95,6 +114,7 @@ function paperRow(p) {
         ${avg ? `<span title="${ratings.length} rating(s)">★ ${avg}</span>` : ''}
         ${notes.length ? `<span title="lab annotations">💬 ${notes.length}</span>` : ''}
         <span class="muted small">${esc(personName(p.added_by))}</span>
+        ${canDeletePaper(p) ? `<button class="ghost small danger-text" data-del="${p.id}" title="Delete this paper">🗑 Delete</button>` : ''}
       </div>
     </article>`;
 }
@@ -113,12 +133,13 @@ export async function paperView(root, { id }) {
 
   const my = notes.find((n) => n.user_id === state.user.id) || { body: '', rating: null, reading_status: 'to_read', _new: true };
   const others = notes.filter((n) => n.user_id !== state.user.id);
-  const canDelete = state.profile.role === 'admin' || paper.added_by === state.user.id;
+  const canDelete = canDeletePaper(paper);
 
   root.innerHTML = `
     <div class="crumbs"><a href="#/papers">Papers</a> /</div>
     <article class="card paper-detail">
-      <h1>${esc(paper.title)}</h1>
+      <div class="page-head"><h1>${esc(paper.title)}</h1>
+        ${canDelete ? '<button class="danger ghost" id="del" title="Delete this paper from the library">🗑 Delete paper</button>' : ''}</div>
       <p class="authors">${esc((paper.authors || '').split(';').map((a) => a.trim()).join(', '))}</p>
       <p class="meta">${paper.journal ? `<i>${esc(paper.journal)}</i>` : ''} ${paper.year || ''}
         · added by ${esc(personName(paper.added_by))} on ${fmtDate(paper.created_at)}</p>
@@ -139,7 +160,6 @@ export async function paperView(root, { id }) {
       <div class="row">
         <button id="edit">Edit metadata</button>
         <button id="bib">Copy BibTeX</button>
-        ${canDelete ? '<button class="danger ghost" id="del">Delete</button>' : ''}
       </div>
     </article>
 
@@ -245,8 +265,7 @@ export async function paperView(root, { id }) {
   root.querySelector('#edit').onclick = () => editPaperModal(paper, tags.map((t) => t.tag), reload);
 
   root.querySelector('#del')?.addEventListener('click', async () => {
-    if (!(await confirmDialog('Delete this paper, its notes and its project links for everyone?'))) return;
-    try { check(await sb.from('papers').delete().eq('id', id)); toast('Deleted'); location.hash = '#/papers'; } catch (err) { fail(err); }
+    if (await deletePaper(paper)) location.hash = '#/papers';
   });
 }
 
