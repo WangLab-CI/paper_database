@@ -402,3 +402,9 @@ ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px;
 .tc-tags { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 14em; overflow-y: auto; }
 .tc-tag { display: inline-flex; gap: 5px; align-items: center; font-size: .92em; margin: 0; font-weight: normal; }
 .tc-bar { justify-content: space-between; align-items: center; position: sticky; bottom: 8px; }
+.tm-row { display: flex; gap: 12px; align-items: center; padding: 10px 14px; margin-bottom: 8px; }
+.tm-tags { flex: 1; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; }
+.tm-tags > .muted { flex-basis: 100%; }
+.tm-into { display: flex; gap: 6px; align-items: center; margin: 0; white-space: nowrap; }
+.tm-into input { width: 16em; }
+@media (max-width: 640px) { .tm-row { flex-wrap: wrap; } .tm-into input { width: 100%; } }

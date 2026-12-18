@@ -94,3 +94,105 @@ export function withoutTags(tags, drop) {
   const next = (tags || []).filter((t) => !drop.has(t));
   return next.length === (tags || []).length ? null : next;
 }
+
+// ------------------------------------------------------------------ duplicates
+// Spelling variants that name the same thing.
+const UK_US = [[/tumour/g, 'tumor'], [/colour/g, 'color'], [/behaviour/g, 'behavior'], [/haem/g, 'hem'], [/oesophag/g, 'esophag'],
+  [/oestr/g, 'estr'], [/anaem/g, 'anem'], [/leukaem/g, 'leukem'], [/foet/g, 'fet'], [/paediatr/g, 'pediatr'], [/ageing/g, 'aging'],
+  [/signalling/g, 'signaling'], [/modelling/g, 'modeling'], [/labelling/g, 'labeling'], [/travelling/g, 'traveling'],
+  [/centre/g, 'center'], [/fibre/g, 'fiber'], [/litre/g, 'liter'], [/isation/g, 'ization'], [/ise(d|s)?\b/g, 'ize$1'], [/yse(d|s)?\b/g, 'yze$1']];
+const IRREGULAR = { metastases: 'metastasis', analyses: 'analysis', hypotheses: 'hypothesis', syntheses: 'synthesis', nuclei: 'nucleus',
+  mice: 'mouse', bacteria: 'bacterium', criteria: 'criterion', phenomena: 'phenomenon', loci: 'locus', fungi: 'fungus',
+  stimuli: 'stimulus', indices: 'index', matrices: 'matrix', vertices: 'vertex', diagnoses: 'diagnosis', prognoses: 'prognosis' };
+const NO_STRIP = /(ss|us|is|ics|sis|xis|ous|as|os)$/;   // keep: mass, virus, metastasis, genomics, axis, ras, kras…
+
+function singular(w) {
+  if (IRREGULAR[w]) return IRREGULAR[w];
+  if (w.length < 4 || /\d/.test(w) || NO_STRIP.test(w)) return w;
+  if (/ies$/.test(w) && w.length > 4) return w.slice(0, -3) + 'y';
+  if (/(ch|sh|x|ss)es$/.test(w)) return w.slice(0, -2);
+  if (/s$/.test(w)) return w.slice(0, -1);
+  return w;
+}
+
+// Canonical form: case, MeSH stars, hyphens/underscores/dots, UK/US spelling, plurals.
+export function tagKey(tag) {
+  let t = normTag(tag).replace(/[‐-―]/g, '-').replace(/['’]/g, '');
+  for (const [re, to] of UK_US) t = t.replace(re, to);
+  return t.split(/[\s\-_.,;:()]+/).filter(Boolean).map(singular).join(' ');
+}
+// Same words in any order ("transcriptomics, spatial" = "spatial transcriptomics").
+const setKey = (k) => k.split(' ').sort().join(' ');
+const compactKey = (k) => k.replace(/ /g, '');
+
+function editDistance1(a, b) {
+  if (a === b || Math.abs(a.length - b.length) > 1) return a === b;
+  let i = 0, j = 0, d = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { i++; j++; continue; }
+    if (++d > 1) return false;
+    if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+  }
+  return d + (a.length - i) + (b.length - j) <= 1;
+}
+// Typos only: long enough words, and never a change in a number (tp53/tp63, cd4/cd8, il-6/il-8).
+function typoPair(a, b) {
+  if (Math.min(a.length, b.length) < 7 || !editDistance1(a, b)) return false;
+  return a.replace(/\D/g, '') === b.replace(/\D/g, '');
+}
+
+// counts: tag_counts rows. Returns clusters of tags that look like one concept:
+// [{ tags: [{ tag, papers, projects }], target, sure, reason }], most used first.
+// sure = same canonical form (case, spelling, plural, hyphen, word order);
+// otherwise a likely typo or a run-together form, left for a person to decide.
+export function findSimilarTags(counts) {
+  const items = (counts || []).filter((c) => c.tag).map((c) => ({ tag: c.tag, papers: c.n_papers || 0, projects: c.n_projects || 0, key: tagKey(c.tag) }));
+  const parent = items.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const why = new Map();   // root -> reasons
+  const join = (i, j, reason) => {
+    const a = find(i), b = find(j);
+    if (a !== b) parent[b] = a;
+    const r = find(i);
+    why.set(r, new Set([...(why.get(a) || []), ...(why.get(b) || []), reason]));
+  };
+  const pairReason = (a, b) => (a === b ? 'form' : setKey(a) === setKey(b) ? 'order' : 'compact');
+  const byKey = (f) => {
+    const m = new Map();
+    items.forEach((x, i) => { const k = f(x.key); if (!k) return; if (m.has(k)) join(m.get(k), i, pairReason(items[m.get(k)].key, x.key)); else m.set(k, i); });
+  };
+  byKey((k) => k);
+  byKey(setKey);
+  byKey(compactKey);
+  // likely typos: compare within buckets of similar length to keep this cheap
+  const byLen = new Map();
+  items.forEach((x, i) => { const L = x.key.length; (byLen.get(L) || byLen.set(L, []).get(L)).push(i); });
+  for (const [L, idx] of byLen) {
+    const near = [...idx, ...(byLen.get(L + 1) || [])];
+    for (const i of idx) for (const j of near) if (j > i && find(i) !== find(j) && typoPair(items[i].key, items[j].key)) join(i, j, 'typo');
+  }
+  const groups = new Map();
+  items.forEach((x, i) => { const r = find(i); (groups.get(r) || groups.set(r, []).get(r)).push(x); });
+  const out = [];
+  for (const [r, g] of groups) {
+    if (g.length < 2) continue;
+    const reasons = why.get(r) || new Set();
+    g.sort((a, b) => b.papers + b.projects - a.papers - a.projects || a.tag.length - b.tag.length || a.tag.localeCompare(b.tag));
+    const sure = !reasons.has('typo') && !reasons.has('compact');
+    // most used; but prefer the lower-case spelling of it (tags are typed in lower case)
+    // and natural word order over MeSH inversion ("dna methylation", not "methylation, dna")
+    const pool = g.filter((x) => !x.tag.includes(',')).length ? g.filter((x) => !x.tag.includes(',')) : g;
+    const target = pool.find((x) => x.tag === x.tag.toLowerCase() && x.tag === pool[0].tag.toLowerCase())?.tag || pool[0].tag;
+    out.push({ tags: g.map(({ tag, papers, projects }) => ({ tag, papers, projects })), target, sure,
+      reason: reasons.has('typo') ? 'one letter apart' : reasons.has('compact') ? 'same letters, different spacing' : reasons.has('order') ? 'same words, different order' : 'same term (case, spelling, plural or hyphen)' });
+  }
+  return out.sort((a, b) => b.sure - a.sure || sumUse(b) - sumUse(a));
+}
+const sumUse = (c) => c.tags.reduce((n, t) => n + t.papers + t.projects, 0);
+
+// Rename tags on one row: map is Map(oldTag -> newTag). Null when nothing changes.
+export function renameTags(tags, map) {
+  const before = tags || [];
+  const next = [...new Set(before.map((t) => map.get(t) ?? t))];
+  return next.length === before.length && next.every((t, i) => t === before[i]) ? null : next;
+}

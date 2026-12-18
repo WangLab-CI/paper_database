@@ -813,6 +813,7 @@ try {
   });
   await go('#/admin');
   await page.click('a:has-text("Tag clean-up")');
+  await page.click('.tabs a:has-text("Remove non-informative")');
   await page.waitForSelector('.tc-group:has-text("Organism / species") input[value="humans"]');
   await page.waitForSelector('.tc-group:has-text("Age / sex") input[value="aged"]');
   await page.waitForSelector('.tc-group:has-text("Publication types") input[value="journal article"]');
@@ -820,13 +821,36 @@ try {
   if (await page.isChecked('.tc-group:has-text("Source labels") input[data-group]').catch(() => false)) throw new Error('source labels ticked by default');
   await page.uncheck('.tc-tag input[value="mice"]');                     // keep one on purpose
   await page.click('#tc-go');
-  await page.waitForSelector('.modal:has-text("from 2 papers")');
+  await page.waitForSelector('.modal:has-text("changes 2 papers")');
   await page.click('.modal [data-a=yes]');
   await page.waitForFunction(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tc-1').tags.join() === 'tp53');
   const t2 = await page.evaluate(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tc-2').tags.join());
   if (t2 !== 'mice,organoids') throw new Error('tag clean-up removed the wrong tags: ' + t2);
   await shot('tag-cleanup');
   ok('tag clean-up: review groups, untick, remove from papers');
+
+  // ---- tag merge: certain duplicates ticked, typos unticked, manual merge, fields renamed too
+  await page.evaluate(() => {
+    const D = window.__MOCK_DB__, t = new Date().toISOString();
+    D.papers.push({ id: 'tm-1', title: 'Merge paper one', authors: 'M, A', year: 2020, tags: ['tumour microenvironment', 'organoid', 'scrna-seq'], added_by: D.profiles[0].id, created_at: t, updated_at: t },
+      { id: 'tm-2', title: 'Merge paper two', authors: 'M, B', year: 2021, tags: ['tumor microenvironment', 'immunotheraphy', 'single-cell rna sequencing'], added_by: D.profiles[0].id, created_at: t, updated_at: t },
+      { id: 'tm-3', title: 'Merge paper three', authors: 'M, C', year: 2022, tags: ['tumor microenvironment', 'immunotherapy', 'organoids'], added_by: D.profiles[0].id, created_at: t, updated_at: t });
+    D.fields[0].tags = ['tumour microenvironment'];
+  });
+  await go('#/tags');
+  await page.waitForSelector('.tm-row:has-text("tumour microenvironment") input[name=c]:checked');
+  if (await page.inputValue('.tm-row:has-text("tumour microenvironment") .tm-into input') !== 'tumor microenvironment') throw new Error('merge target wrong');
+  await page.waitForSelector('.tm-row:has-text("immunotheraphy") input[name=c]:not(:checked)');
+  await page.fill('#tm [name=manual]', 'scrna-seq, ');
+  await page.fill('#tm [name=manualInto]', 'single-cell rna sequencing');
+  await page.click('#tm-go');
+  await page.waitForSelector('.modal:has-text("scrna-seq → single-cell rna sequencing")');
+  await page.click('.modal [data-a=yes]');
+  await page.waitForFunction(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tm-1').tags.join() === 'tumor microenvironment,organoids,single-cell rna sequencing');
+  const after = await page.evaluate(() => ({ p2: window.__MOCK_DB__.papers.find((p) => p.id === 'tm-2').tags.join(), f: window.__MOCK_DB__.fields[0].tags.join() }));
+  if (after.p2 !== 'tumor microenvironment,immunotheraphy,single-cell rna sequencing' || after.f !== 'tumor microenvironment') throw new Error('merge wrong: ' + JSON.stringify(after));
+  await shot('tag-merge');
+  ok('tag merge: duplicates, typo left unticked, manual merge, saved fields renamed');
 
   // XSS: note body script must not be in DOM as element
   await go('#/papers');

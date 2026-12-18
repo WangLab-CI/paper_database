@@ -30,3 +30,38 @@ test('reviewTags groups and sorts by use; informativeTags filters; withoutTags',
   assert.equal(withoutTags(['a'], new Set(['humans'])), null);
   assert.equal(normTag('  *Mice  Inbred '), 'mice inbred');
 });
+
+import { findSimilarTags, renameTags, tagKey } from '../site/js/tagclean.js';
+
+const rows = (pairs) => pairs.map(([tag, n]) => ({ tag, n_papers: n }));
+
+test('tagKey folds case, UK/US spelling, plurals, hyphens', () => {
+  assert.equal(tagKey('Tumour Microenvironments'), 'tumor microenvironment');
+  assert.equal(tagKey('single-cell'), tagKey('Single Cell'));
+  assert.equal(tagKey('metastases'), tagKey('metastasis'));
+  assert.equal(tagKey('signalling'), tagKey('signaling'));
+  assert.notEqual(tagKey('genomics'), tagKey('genomic'));
+  assert.equal(tagKey('kras'), 'kras');
+});
+
+test('findSimilarTags: certain vs possible matches, target choice', () => {
+  const c = findSimilarTags(rows([['tumour microenvironment', 2], ['tumor microenvironment', 5], ['Tumor Microenvironment', 1],
+    ['organoid', 1], ['organoids', 9], ['methylation, dna', 6], ['dna methylation', 2], ['immunotherapy', 8], ['immunotheraphy', 1],
+    ['tp53', 4], ['tp63', 4], ['cd4', 1], ['cd8', 1], ['il-6', 1], ['il-8', 1], ['brca1', 1], ['brca2', 1], ['merfish', 3]]));
+  const find = (t) => c.find((g) => g.tags.some((x) => x.tag === t));
+  assert.equal(find('tumour microenvironment').target, 'tumor microenvironment');
+  assert.equal(find('tumour microenvironment').tags.length, 3);
+  assert.ok(find('organoid').sure);
+  assert.equal(find('organoid').target, 'organoids');
+  assert.equal(find('methylation, dna').target, 'dna methylation');     // natural word order over MeSH inversion
+  assert.equal(find('immunotheraphy').sure, false);                      // typo: offered, not ticked
+  assert.equal(find('immunotheraphy').target, 'immunotherapy');
+  for (const t of ['tp53', 'cd4', 'il-6', 'brca1', 'merfish']) assert.equal(find(t), undefined, t);
+});
+
+test('renameTags maps and de-duplicates', () => {
+  const m = new Map([['organoid', 'organoids'], ['tumour microenvironment', 'tumor microenvironment']]);
+  assert.deepEqual(renameTags(['organoid', 'organoids', 'tp53'], m), ['organoids', 'tp53']);
+  assert.deepEqual(renameTags(['tumour microenvironment'], m), ['tumor microenvironment']);
+  assert.equal(renameTags(['tp53'], m), null);
+});
