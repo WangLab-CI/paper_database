@@ -110,7 +110,7 @@ function authReturnError() {
   return `Sign-in failed: ${desc}`;
 }
 
-// Email links carry ?token_hash=… (see README → Email sign-in). Opening the
+// Email links carry ?token_hash=… (see docs/SETUP.md → Email sign-in). Opening the
 // link only shows a button; the one-time token is spent when the person
 // clicks it. Mail scanners that open links to check them never click, so
 // they no longer use up the link.
@@ -253,7 +253,7 @@ if (!configured) {
   app.innerHTML = `<div class="login card"><h2>Portal not configured</h2>
     <p>Set <code>SUPABASE_URL</code> and <code>SUPABASE_ANON_KEY</code> as GitHub repository variables
     (Settings → Secrets and variables → Actions → Variables) and re-run the deploy workflow,
-    or edit <code>site/js/config.js</code>. See README.</p></div>`;
+    or edit <code>site/js/config.js</code>. See docs/SETUP.md in the repository.</p></div>`;
 } else {
   document.getElementById('btn-signout').onclick = async () => {
     await logAccess('sign_out');

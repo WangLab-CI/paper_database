@@ -44,7 +44,7 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
-            echo "::warning::Secret SUPABASE_SERVICE_KEY is not set - skipping. See README > Technology tracking."
+            echo "::warning::Secret SUPABASE_SERVICE_KEY is not set - skipping. See docs/SETUP.md > Technology tracking."
             exit 0
           fi
           node scripts/track-products.mjs

@@ -36,7 +36,7 @@ The lab's to-do lists are a separate site, [wanglab-ci.github.io/todo](https://w
 
 ### 1. Create the Supabase project
 1. Sign up at https://supabase.com and create a project. Pick the **EU (London or Frankfurt)** region for UK/EU data residency.
-2. Open **SQL Editor**, paste the whole of [`supabase/schema.sql`](supabase/schema.sql) and run it.
+2. Open **SQL Editor**, paste the whole of [`supabase/schema.sql`](../supabase/schema.sql) and run it.
 3. Make yourself the first admin by running this in the SQL Editor:
    ```sql
    insert into public.allowlist (email, role) values ('your.email@institute.ac.uk', 'admin')

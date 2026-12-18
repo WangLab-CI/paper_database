@@ -22,7 +22,7 @@ export async function importView(root, { params }) {
           <input name="id" value="${esc(params.id || '')}" placeholder="DOI, PMID, arXiv ID, or any article web page link" autocomplete="off">
           <button class="primary">Look up</button>
         </form>
-        <p class="muted small">Metadata from Crossref, Europe PMC and DataCite. Links from journals, PubMed, PMC, bioRxiv, arXiv, ScienceDirect/Cell and Nature are recognised directly; other sites are read by the optional page-reader function (see README) or matched by title. You can edit everything before saving.</p>
+        <p class="muted small">Metadata from Crossref, Europe PMC and DataCite. Links from journals, PubMed, PMC, bioRxiv, arXiv, ScienceDirect/Cell and Nature are recognised directly; other sites are read by the optional page-reader function (see docs/SETUP.md in the repository) or matched by title. You can edit everything before saving.</p>
         <div id="lookup-out"></div>
       </section>
       <section class="card">
