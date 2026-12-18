@@ -418,6 +418,18 @@ create unique index if not exists glossary_term_uq on public.glossary
 drop trigger if exists glossary_touch on public.glossary;
 create trigger glossary_touch before update on public.glossary for each row execute function public.touch_updated_at();
 
+-- Tag clean-up decisions, so rejected suggestions are not offered again:
+--   kind 'keep'     : value = a tag not to suggest for removal
+--   kind 'separate' : value = two tags (sorted, joined by ' | ') not to suggest merging
+create table if not exists public.tag_decisions (
+  id          uuid primary key default gen_random_uuid(),
+  kind        text not null check (kind in ('keep','separate')),
+  value       text not null,
+  created_by  uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at  timestamptz not null default now(),
+  unique (kind, value)
+);
+
 drop trigger if exists fields_touch on public.fields;
 create trigger fields_touch before update on public.fields
   for each row execute function public.touch_updated_at();
@@ -463,6 +475,7 @@ alter table public.field_items      enable row level security;
 alter table public.digests          enable row level security;
 alter table public.digest_items     enable row level security;
 alter table public.glossary         enable row level security;
+alter table public.tag_decisions    enable row level security;
 
 -- Nothing is readable by anonymous visitors.
 revoke all on all tables in schema public from anon;
@@ -476,7 +489,7 @@ begin
              and tablename in ('allowlist','profiles','papers','paper_notes','projects',
                                'project_versions','project_papers','project_updates','paper_links',
                                'products','product_projects','product_events','fields','field_items',
-                               'digests','digest_items','glossary') loop
+                               'digests','digest_items','glossary','tag_decisions') loop
     execute format('drop policy %I on public.%I', p.policyname, p.tablename);
   end loop;
 end $$;
@@ -545,6 +558,11 @@ create policy glossary_insert on public.glossary for insert to authenticated wit
 create policy glossary_update on public.glossary for update to authenticated using (public.is_member()) with check (public.is_member());
 create policy glossary_delete on public.glossary for delete to authenticated
   using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
+
+-- tag clean-up decisions: the lab reads them; admins (who run the clean-up) write them
+create policy tagdec_read   on public.tag_decisions for select to authenticated using (public.is_member());
+create policy tagdec_insert on public.tag_decisions for insert to authenticated with check (public.is_admin());
+create policy tagdec_delete on public.tag_decisions for delete to authenticated using (public.is_admin());
 
 -- fields and curated items: the whole lab reads and edits; creator/admin deletes
 create policy fields_read   on public.fields for select to authenticated using (public.is_member());

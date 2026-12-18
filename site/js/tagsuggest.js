@@ -10,11 +10,12 @@ import { findTechnologies } from './analysis.js';
 import { findPlatforms } from './platforms.js';
 
 // counts: tag_counts rows. Non-informative and source tags are never suggested.
-export function tagIndex(counts) {
+// keep: tags an admin chose to keep in the tag clean-up (suggested even if they look generic).
+export function tagIndex(counts, keep = new Set()) {
   const entries = [];
   const byKey = new Map();
   for (const c of counts || []) {
-    if (!c.tag || classifyTag(c.tag)) continue;
+    if (!c.tag || (classifyTag(c.tag) && !keep.has(c.tag))) continue;
     const key = tagKey(c.tag);
     if (key.length < 3 || key.includes('/')) continue;
     const n = (c.n_papers || 0) + (c.n_projects || 0);

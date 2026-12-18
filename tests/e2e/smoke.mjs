@@ -822,7 +822,7 @@ try {
   await page.waitForSelector('.tc-group:has-text("Organism / species") input[value="humans"]');
   await page.waitForSelector('.tc-group:has-text("Age / sex") input[value="aged"]');
   await page.waitForSelector('.tc-group:has-text("Publication types") input[value="journal article"]');
-  if (await page.locator('.tc-tag input[value="tp53"], .tc-tag input[value="organoids"]').count()) throw new Error('meaningful tags flagged');
+  if (await page.locator('.tc-tag input[value="tp53"]:checked, .tc-tag input[value="organoids"]:checked').count()) throw new Error('meaningful tags ticked for removal');
   if (await page.isChecked('.tc-group:has-text("Source labels") input[data-group]').catch(() => false)) throw new Error('source labels ticked by default');
   await page.uncheck('.tc-tag input[value="mice"]');                     // keep one on purpose
   await page.fill('#tc [name=manualRemove]', 'junk-tag, ');               // and remove one by hand
@@ -857,6 +857,28 @@ try {
   await page.waitForFunction(() => window.__MOCK_DB__.papers.find((p) => p.id === 'tm-1').tags.join() === 'tumor microenvironment,organoids,single-cell rna sequencing');
   const after = await page.evaluate(() => ({ p2: window.__MOCK_DB__.papers.find((p) => p.id === 'tm-2').tags.join(), f: window.__MOCK_DB__.fields[0].tags.join() }));
   if (after.p2 !== 'tumor microenvironment,immunotheraphy,single-cell rna sequencing' || after.f !== 'tumor microenvironment') throw new Error('merge wrong: ' + JSON.stringify(after));
+  // reject the typo suggestion: it disappears, stays hidden after reload, and can be restored
+  await page.click('.tm-row:has-text("immunotheraphy") [data-reject]');
+  await page.waitForSelector('.tm-row:has-text("immunotheraphy")', { state: 'detached' });
+  await go('#/tags?tab=merge');
+  await page.waitForSelector('.tc-hidden summary:has-text("1 rejected suggestion")');
+  if (await page.locator('.tm-row:has-text("immunotheraphy")').count()) throw new Error('rejected merge offered again');
+  const dec = await page.evaluate(() => window.__MOCK_DB__.tag_decisions.map((d) => d.kind + ':' + d.value).join());
+  if (dec !== 'separate:immunotheraphy | immunotherapy') throw new Error('decision not stored: ' + dec);
+  await page.click('.tc-hidden summary');
+  await page.click('[data-restore]');
+  await page.waitForSelector('.tm-row:has-text("immunotheraphy")');
+  // removal: keep a suggested tag; the tag picker can show every tag
+  await go('#/tags?tab=remove');
+  await page.click('.tc-tag:has(input[value="mice"]) .tc-keep');
+  await page.waitForSelector('.tc-tag input[value="mice"]', { state: 'detached' });
+  await page.waitForSelector('.tc-hidden summary:has-text("tags kept")');
+  await page.evaluate(() => { const D = window.__MOCK_DB__, t = new Date().toISOString();
+    D.papers.push({ id: 'many-tags', title: 'Many tags', authors: 'Q, A', year: 2020, tags: Array.from({ length: 50 }, (_, i) => 'extra tag ' + i), added_by: D.profiles[0].id, created_at: t, updated_at: t }); });
+  await go('#/admin');
+  await go('#/tags?tab=remove');
+  await page.click('#tc .tag-more');
+  await page.waitForFunction(() => document.querySelectorAll('#tc .tag-picks .tag-pick').length > 50);
   await shot('tag-merge');
   ok('tag merge: duplicates, typo left unticked, manual merge, saved fields renamed');
 

@@ -109,15 +109,17 @@ export async function importView(root, { params }) {
       const text = await file.text();
       const recs = parseReferences(text, file.name).map(cleanPaper).filter((r) => r.title && r.title !== '(untitled)');
       bo.innerHTML = '<div class="loading">Matching against the library…</div>';
-      const [existing, projects, tagRows] = await Promise.all([
+      const [existing, projects, tagRows, keepRows] = await Promise.all([
         fetchAll('papers', 'id,title,tags,' + FILLABLE.join(',')),
         sb.from('projects').select('id,title,status').neq('status', 'archived').order('updated_at', { ascending: false }).then(check),
         allTags().catch(() => []),
+        sb.from('tag_decisions').select('value').eq('kind', 'keep').then((r) => r.data || []).catch(() => []),
       ]);
+      const keep = new Set(keepRows.map((r) => r.value));
       const plan = planImport(recs, existing);
       // tag suggestions for new papers: lab tags named in the title or matching a file keyword
       // or technology (abstract-only mentions are too loose for a whole file), and new technology tags
-      const index = tagIndex(tagRows);
+      const index = tagIndex(tagRows, keep);
       const suggFor = new Map();
       const tally = (m, t) => m.set(t, (m.get(t) || 0) + 1);
       const labTally = new Map(), newTally = new Map();
@@ -154,7 +156,7 @@ export async function importView(root, { params }) {
             <label>Add these tags to <b>all ${nNew + nEx}</b> papers <input name="tags" placeholder="e.g. zotero, telomere-review"></label>
             <label class="row"><input type="checkbox" name="fileTags"> Also add the file's keywords to papers already in the library</label>
             <label class="row"><input type="checkbox" name="dropUseless" checked> Skip non-informative keywords: MeSH check tags (Animals, Humans, Mice, Male, Aged…),
-              publication types, funding labels, countries${(() => { const n = new Set(plan.flatMap((x) => (x.rec.tags || []).filter((t) => !informativeTags([t]).length))).size; return n ? ` <span class="muted">(${n} distinct in this file)</span>` : ''; })()}</label>
+              publication types, funding labels, countries${(() => { const n = new Set(plan.flatMap((x) => (x.rec.tags || []).filter((t) => !informativeTags([t], keep).length))).size; return n ? ` <span class="muted">(${n} distinct in this file)</span>` : ''; })()}</label>
           </fieldset>
           <fieldset><legend>Suggested tags for the ${nNew} new papers</legend>
             <label class="row"><input type="checkbox" name="labSpelling" checked> Use the lab's existing spelling for file keywords
@@ -197,7 +199,7 @@ export async function importView(root, { params }) {
         const prog = form.querySelector('#prog');
         prog.hidden = false;
         const extra = parseTags(form.tags.value);
-        if (form.dropUseless.checked) for (const x of plan) x.rec.tags = informativeTags(x.rec.tags);
+        if (form.dropUseless.checked) for (const x of plan) x.rec.tags = informativeTags(x.rec.tags, keep);
         if (form.labSpelling.checked) for (const x of plan) x.rec.tags = toExistingSpelling(x.rec.tags, index);
         const pickedSugg = new Set([...form.querySelectorAll('input[name=sugg]:checked')].map((b) => b.value));
         for (const [i, sg] of suggFor) {

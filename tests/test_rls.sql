@@ -87,6 +87,22 @@ do $$ begin
   assert (select role from profiles where email='random@gmail.com')='pending', 'removal demotes';
 end $$;
 
+-- ---- tag decisions: members read, only admins write
+select set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-00000000000a","role":"authenticated"}',false);
+set role authenticated;
+insert into tag_decisions(kind, value) values ('keep', 'pregnancy'), ('separate', 'cart | car-t');
+reset role;
+select set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-00000000000b","role":"authenticated"}',false);
+set role authenticated;
+do $$ begin
+  assert (select count(*) from tag_decisions) = 2, 'member reads tag decisions';
+  begin insert into tag_decisions(kind, value) values ('keep', 'x'); assert false, 'member must not write tag decisions';
+  exception when insufficient_privilege then null; end;
+  delete from tag_decisions;
+  assert (select count(*) from tag_decisions) = 2, 'member must not delete tag decisions';
+end $$;
+reset role;
+
 -- ---- anon sees nothing
 reset role; set role anon;
 do $$ begin

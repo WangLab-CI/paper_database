@@ -57,11 +57,13 @@ function renderPicks(field) {
   const chosen = new Set(parseTags(parts.slice(0, -1).join(',')));
   const current = new Set(parseTags(input.value));
   const hits = all.filter((t) => !frag || t.toLowerCase().includes(frag));
-  const shown = hits.slice(0, PICK_MAX);
+  const showAll = field.dataset.all === '1';
+  const shown = showAll ? hits : hits.slice(0, PICK_MAX);
   box.innerHTML = `<span class="muted small">Existing tags${frag ? ` matching “${esc(frag)}”` : ''}:</span> `
     + (shown.length ? shown.map((t) => `<button type="button" class="tag-pick ${current.has(t.toLowerCase()) || chosen.has(t.toLowerCase()) ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</button>`).join(' ')
       : '<span class="muted small">none — a new tag will be created</span>')
-    + (hits.length > shown.length ? ` <span class="muted small">+${hits.length - shown.length} more, type to filter</span>` : '');
+    + (hits.length > shown.length ? ` <button type="button" class="tag-more" title="Show every tag">+ ${hits.length - shown.length} more</button>`
+      : showAll && hits.length > PICK_MAX ? ' <button type="button" class="tag-more" data-less="1">− show fewer</button>' : '');
 }
 if (typeof document !== 'undefined' && !globalThis.__tagPickWired) {
   globalThis.__tagPickWired = true;
@@ -69,6 +71,14 @@ if (typeof document !== 'undefined' && !globalThis.__tagPickWired) {
     .observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('input', (e) => { const f = e.target.closest?.('.tag-field'); if (f && e.target.classList.contains('tag-input')) renderPicks(f); });
   document.addEventListener('click', (e) => {
+    const more = e.target.closest?.('.tag-more');
+    if (more) {
+      e.preventDefault();
+      const f = more.closest('.tag-field');
+      f.dataset.all = more.dataset.less ? '' : '1';
+      renderPicks(f);
+      return;
+    }
     const b = e.target.closest?.('.tag-pick'); if (!b) return;
     e.preventDefault();
     const f = b.closest('.tag-field'); const input = f.querySelector('.tag-input');

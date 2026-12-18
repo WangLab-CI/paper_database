@@ -31,6 +31,12 @@ const GEO = set('united states|usa|u.s.|china|japan|germany|france|italy|spain|u
   'scotland|wales|ireland|canada|australia|new zealand|india|brazil|korea|republic of korea|south korea|taiwan|' +
   'netherlands|sweden|norway|denmark|finland|switzerland|austria|belgium|israel|singapore|hong kong|europe|asia|' +
   'africa|north america|south america|cambridge|london|boston|new york|california');
+const BROAD = set('neoplasms|neoplasm|cancer|tumor|tumors|tumour|tumours|carcinoma|genes|proteins|rna|dna|cells|' +
+  'gene expression|gene expression regulation|gene expression regulation, neoplastic|gene expression regulation, developmental|' +
+  'gene expression regulation, enzymologic|biomarkers|biomarkers, tumor|biomarkers, tumour|phenotype|genotype|disease progression|' +
+  'disease|diseases|transcription, genetic|protein binding|mutation|genetic predisposition to disease|neoplasms, experimental|' +
+  'neoplasm proteins|tumor cells, cultured|antineoplastic agents|antineoplastic combined chemotherapy protocols|' +
+  'cell transformation, neoplastic|carcinogenesis|oncogenes|treatment outcome|neoplasm staging|neoplasm metastasis');
 const SOURCE = set('zotero|from-literature|imported|import|mendeley|endnote|papers|pubmed|europe pmc|scopus|web of science');
 
 export const TAG_GROUPS = [
@@ -52,10 +58,30 @@ export const TAG_GROUPS = [
   { key: 'artefact', label: 'Import artefacts', on: true,
     why: 'Numbers, single characters, reference-manager flags and very long strings left over from imports.',
     test: (t) => /^[\d\s.,:;/#-]+$/.test(t) || t.length < 2 || t.length > 80 || /^[#_]/.test(t) || /\bno (doi|pdf|abstract)\b|^to[- ]?read$|^read$|^unread$|^duplicate/.test(t) },
+  { key: 'broad', label: 'Very broad MeSH headings', on: false,
+    why: 'Umbrella headings that apply to most of a cancer-biology library (Neoplasms, Gene Expression Regulation, Neoplastic, Biomarkers, Tumor…). They rarely separate topics; left unticked because some labs filter on them.',
+    test: (t) => BROAD.has(t) },
   { key: 'source', label: 'Source labels (where a paper came from)', on: false,
     why: 'Added by imports to record provenance (zotero, from-literature). Not biological, but useful for finding a batch again; kept unless you tick them.',
     test: (t) => SOURCE.has(t) },
 ];
+
+// MeSH subheadings (qualifiers), as Zotero/PubMed export them: "Neoplasms/genetics".
+const QUALIFIERS = set('abnormalities|administration & dosage|adverse effects|agonists|analogs & derivatives|analysis|anatomy & histology|' +
+  'antagonists & inhibitors|biosynthesis|blood|blood supply|cerebrospinal fluid|chemical synthesis|chemically induced|chemistry|' +
+  'classification|complications|congenital|cytology|deficiency|diagnosis|diagnostic imaging|diet therapy|drug effects|drug therapy|' +
+  'economics|education|embryology|enzymology|epidemiology|ethics|ethnology|etiology|genetics|growth & development|history|immunology|' +
+  'injuries|innervation|instrumentation|isolation & purification|legislation & jurisprudence|metabolism|methods|microbiology|mortality|' +
+  'nursing|organization & administration|parasitology|pathogenicity|pathology|pharmacokinetics|pharmacology|physiology|' +
+  'physiopathology|poisoning|prevention & control|psychology|radiation effects|radiotherapy|rehabilitation|secondary|standards|' +
+  'statistics & numerical data|supply & distribution|surgery|therapeutic use|therapy|toxicity|transmission|transplantation|trends|' +
+  'ultrastructure|urine|utilization|veterinary|virology');
+// The main heading of a MeSH heading/subheading tag; the tag itself when it is not one.
+export function meshMain(tag) {
+  const parts = normTag(tag).split('/').map((x) => x.trim());
+  if (parts.length < 2 || !parts.slice(1).every((q) => QUALIFIERS.has(q))) return null;
+  return parts[0];
+}
 
 // Lower-case, drop MeSH major-topic stars and surrounding punctuation, collapse spaces.
 export function normTag(tag) {
@@ -66,18 +92,23 @@ export function normTag(tag) {
 // subheading ("Mice/genetics") is judged by its main heading.
 export function classifyTag(tag) {
   const t = normTag(tag);
-  const main = t.includes('/') && !/^[\d\s./-]+$/.test(t) ? t.split('/')[0].trim() : t;
+  const main = meshMain(t) || t;
   for (const g of TAG_GROUPS) if (g.test(t) || (main !== t && g.key !== 'artefact' && g.test(main))) return g.key;
   return null;
 }
 
 // counts: [{ tag, n_papers, n_projects }] (the tag_counts view).
 // Returns the groups that have tags, each with its tags sorted by use.
-export function reviewTags(counts) {
-  const out = TAG_GROUPS.map((g) => ({ key: g.key, label: g.label, why: g.why, on: g.on, tags: [] }));
+// opts.keep: tags an admin chose to keep (never offered again).
+// opts.nPapers: library size; tags on more than a quarter of it are offered (unticked) as too common.
+export function reviewTags(counts, { keep = new Set(), nPapers = 0 } = {}) {
+  const groups = [...TAG_GROUPS, { key: 'common', label: 'On a large share of the library', on: false,
+    why: 'Each is on more than a quarter of all papers, so it does little to narrow a search. Check before ticking: a lab-wide theme can be deliberate.' }];
+  const out = groups.map((g) => ({ key: g.key, label: g.label, why: g.why, on: g.on, tags: [] }));
   const byKey = Object.fromEntries(out.map((g) => [g.key, g]));
   for (const c of counts || []) {
-    const k = classifyTag(c.tag);
+    if (keep.has(c.tag)) continue;
+    const k = classifyTag(c.tag) || (nPapers >= 20 && (c.n_papers || 0) > nPapers / 4 ? 'common' : null);
     if (k) byKey[k].tags.push({ tag: c.tag, papers: c.n_papers || 0, projects: c.n_projects || 0 });
   }
   for (const g of out) g.tags.sort((a, b) => b.papers + b.projects - a.papers - a.projects || a.tag.localeCompare(b.tag));
@@ -87,7 +118,7 @@ export function reviewTags(counts) {
 // Drop non-informative tags (every group ticked by default) from a list of tags
 // coming from a file or a metadata service. Source labels are kept.
 const DROP = new Set(TAG_GROUPS.filter((g) => g.on).map((g) => g.key));
-export const informativeTags = (tags) => (tags || []).filter((t) => !DROP.has(classifyTag(t)));
+export const informativeTags = (tags, keep = new Set()) => (tags || []).filter((t) => keep.has(t) || !DROP.has(classifyTag(t)));
 
 // Remove `drop` (a Set of tags) from one row's tags; null when nothing changes.
 export function withoutTags(tags, drop) {
@@ -145,21 +176,30 @@ function typoPair(a, b) {
 // [{ tags: [{ tag, papers, projects }], target, sure, reason }], most used first.
 // sure = same canonical form (case, spelling, plural, hyphen, word order);
 // otherwise a likely typo or a run-together form, left for a person to decide.
-export function findSimilarTags(counts) {
-  const items = (counts || []).filter((c) => c.tag).map((c) => ({ tag: c.tag, papers: c.n_papers || 0, projects: c.n_projects || 0, key: tagKey(c.tag) }));
+// opts.separate: Set of pairKey(a, b) an admin said are different; those pairs are never joined.
+export const pairKey = (a, b) => [a, b].sort().join(' | ');
+export function findSimilarTags(counts, { separate = new Set() } = {}) {
+  const items = (counts || []).filter((c) => c.tag).map((c) => {
+    const main = meshMain(c.tag);
+    return { tag: c.tag, papers: c.n_papers || 0, projects: c.n_projects || 0, main, key: tagKey(main || c.tag) };
+  });
   const parent = items.map((_, i) => i);
   const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const why = new Map();   // root -> reasons
   const join = (i, j, reason) => {
+    if (separate.has(pairKey(items[i].tag, items[j].tag))) return;
     const a = find(i), b = find(j);
     if (a !== b) parent[b] = a;
     const r = find(i);
     why.set(r, new Set([...(why.get(a) || []), ...(why.get(b) || []), reason]));
   };
-  const pairReason = (a, b) => (a === b ? 'form' : setKey(a) === setKey(b) ? 'order' : 'compact');
+  const pairReason = (x, y) => (x.main || y.main ? (x.key === y.key ? 'subheading' : 'compact')
+    : x.key === y.key ? 'form' : setKey(x.key) === setKey(y.key) ? 'order' : 'compact');
+  // every pair within a bucket, so one rejected pair does not block the others
   const byKey = (f) => {
     const m = new Map();
-    items.forEach((x, i) => { const k = f(x.key); if (!k) return; if (m.has(k)) join(m.get(k), i, pairReason(items[m.get(k)].key, x.key)); else m.set(k, i); });
+    items.forEach((x, i) => { const k = f(x.key); if (k) (m.get(k) || m.set(k, []).get(k)).push(i); });
+    for (const idx of m.values()) for (let a = 0; a < idx.length; a++) for (let b = a + 1; b < idx.length; b++) join(idx[a], idx[b], pairReason(items[idx[a]], items[idx[b]]));
   };
   byKey((k) => k);
   byKey(setKey);
@@ -175,16 +215,20 @@ export function findSimilarTags(counts) {
   items.forEach((x, i) => { const r = find(i); (groups.get(r) || groups.set(r, []).get(r)).push(x); });
   const out = [];
   for (const [r, g] of groups) {
-    if (g.length < 2) continue;
-    const reasons = why.get(r) || new Set();
+    if (g.length < 2 && !(g[0].main && !separate.has(pairKey(g[0].tag, g[0].main)))) continue;   // a lone "heading/subheading" is simplified
+    const reasons = why.get(r) || new Set(g.length === 1 ? ['subheading'] : []);
     g.sort((a, b) => b.papers + b.projects - a.papers - a.projects || a.tag.length - b.tag.length || a.tag.localeCompare(b.tag));
     const sure = !reasons.has('typo') && !reasons.has('compact');
     // most used; but prefer the lower-case spelling of it (tags are typed in lower case)
     // and natural word order over MeSH inversion ("dna methylation", not "methylation, dna")
-    const pool = g.filter((x) => !x.tag.includes(',')).length ? g.filter((x) => !x.tag.includes(',')) : g;
-    const target = pool.find((x) => x.tag === x.tag.toLowerCase() && x.tag === pool[0].tag.toLowerCase())?.tag || pool[0].tag;
+    // and the plain heading over "heading/subheading" (created if the library has only subheadings)
+    let pool = g.filter((x) => !x.main);
+    if (!pool.length) pool = g;
+    if (pool.filter((x) => !x.tag.includes(',')).length) pool = pool.filter((x) => !x.tag.includes(','));
+    let target = pool.find((x) => x.tag === x.tag.toLowerCase() && x.tag === pool[0].tag.toLowerCase())?.tag || pool[0].tag;
+    if (meshMain(target)) target = meshMain(target);
     out.push({ tags: g.map(({ tag, papers, projects }) => ({ tag, papers, projects })), target, sure,
-      reason: reasons.has('typo') ? 'one letter apart' : reasons.has('compact') ? 'same letters, different spacing' : reasons.has('order') ? 'same words, different order' : 'same term (case, spelling, plural or hyphen)' });
+      reason: reasons.has('typo') ? 'one letter apart' : reasons.has('subheading') ? 'MeSH heading with subheadings (/genetics, /metabolism…)' : reasons.has('compact') ? 'same letters, different spacing' : reasons.has('order') ? 'same words, different order' : 'same term (case, spelling, plural or hyphen)' });
   }
   return out.sort((a, b) => b.sure - a.sure || sumUse(b) - sumUse(a));
 }

@@ -15,8 +15,8 @@ test('MeSH check tags and publication types are flagged', () => {
 
 test('biologically meaningful tags are kept', () => {
   for (const t of ['tp53', 'organoids', 'spatial transcriptomics', 'merfish', 'mouse models of cancer', 'telomere', 'car-t',
-    'neoplasms/genetics', 'breast neoplasms', 'tumor microenvironment', 'prognosis', 'pregnancy', 'single-cell analysis',
-    'gene expression profiling', 'mutation', 'signal transduction', 'humanized mice', 'aging', 'mice models']) {
+    'dna/chromatin imaging', 'breast neoplasms', 'tumor microenvironment', 'prognosis', 'pregnancy', 'single-cell analysis',
+    'gene expression profiling', 'signal transduction', 'humanized mice', 'aging', 'mice models']) {
     assert.equal(classifyTag(t), null, t);
   }
 });
@@ -64,4 +64,43 @@ test('renameTags maps and de-duplicates', () => {
   assert.deepEqual(renameTags(['organoid', 'organoids', 'tp53'], m), ['organoids', 'tp53']);
   assert.deepEqual(renameTags(['tumour microenvironment'], m), ['tumor microenvironment']);
   assert.equal(renameTags(['tp53'], m), null);
+});
+
+import { meshMain, pairKey } from '../site/js/tagclean.js';
+
+test('broad headings and very common tags are offered unticked; kept tags never', () => {
+  assert.equal(classifyTag('Neoplasms/genetics'), 'broad');
+  assert.equal(classifyTag('Gene Expression Regulation, Neoplastic'), 'broad');
+  const counts = [{ tag: 'cancer biology', n_papers: 40 }, { tag: 'tp53', n_papers: 5 }, { tag: 'humans', n_papers: 80 }, { tag: 'pregnancy', n_papers: 2 }];
+  const g = reviewTags(counts, { nPapers: 100, keep: new Set(['humans']) });
+  const common = g.find((x) => x.key === 'common');
+  assert.deepEqual(common.tags.map((t) => t.tag), ['cancer biology']);
+  assert.equal(common.on, false);
+  assert.ok(!g.some((x) => x.tags.some((t) => t.tag === 'humans')));
+  assert.deepEqual(informativeTags(['humans', 'tp53'], new Set(['humans'])), ['humans', 'tp53']);
+});
+
+test('MeSH subheadings merge into the main heading; non-MeSH slashes do not', () => {
+  assert.equal(meshMain('Tumor Suppressor Protein p53/genetics*'), 'tumor suppressor protein p53');
+  assert.equal(meshMain('Neoplasms/drug therapy/pathology'), 'neoplasms');
+  assert.equal(meshMain('dna/chromatin imaging'), null);
+  const c = findSimilarTags(rows([['Tumor Suppressor Protein p53/genetics', 3], ['Tumor Suppressor Protein p53/metabolism', 2],
+    ['tumor suppressor protein p53', 1], ['Organoids/pathology', 2], ['dna/chromatin imaging', 4], ['dna', 1]]));
+  const p53 = c.find((g) => g.tags.some((t) => t.tag === 'tumor suppressor protein p53'));
+  assert.equal(p53.target, 'tumor suppressor protein p53');
+  assert.equal(p53.tags.length, 3);
+  assert.ok(p53.sure);
+  assert.ok(!c.some((g) => g.tags.some((t) => t.tag === 'dna/chromatin imaging')));
+  const lone = c.find((g) => g.tags.some((t) => t.tag === 'Organoids/pathology'));
+  assert.equal(lone.target, 'organoids');                               // a lone subheading is simplified
+  assert.ok(!c.some((g) => g.tags.some((t) => t.tag === 'dna')));
+});
+
+test('rejected pairs are not suggested again', () => {
+  const counts = rows([['cart', 2], ['car-t', 3], ['organoid', 1], ['organoids', 4], ['Organoids', 1]]);
+  const sep = new Set([pairKey('cart', 'car-t'), pairKey('organoid', 'organoids')]);
+  const c = findSimilarTags(counts, { separate: sep });
+  assert.ok(!c.some((g) => g.tags.some((t) => t.tag === 'cart')));
+  const org = c.find((g) => g.tags.some((t) => t.tag === 'organoids'));
+  assert.ok(org, 'organoids/Organoids still offered');
 });
