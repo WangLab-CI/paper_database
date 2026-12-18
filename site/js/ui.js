@@ -28,13 +28,52 @@ export function confirmDialog(message) {
   });
 }
 
-// Comma-separated tag input with autocomplete from a datalist.
+// Comma-separated tag input. Existing tags are shown as clickable chips below it
+// (most used first, filtered by what is being typed); a click adds or removes one.
+// allTags: tag names, or tag_counts rows ({ tag, n_papers, n_projects }).
 export function tagInputHtml(name, tags = [], allTags = []) {
-  const id = `dl-${name}-${Math.random().toString(36).slice(2, 7)}`;
-  return `<input name="${name}" class="tag-input" list="${id}" value="${esc((tags || []).join(', '))}"
+  const names = (allTags || []).map((t) => (typeof t === 'string' ? { tag: t, n: 0 } : { tag: t.tag, n: (t.n_papers || 0) + (t.n_projects || 0) }))
+    .filter((t) => t.tag).sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag));
+  return `<span class="tag-field"><input name="${name}" class="tag-input" value="${esc((tags || []).length ? tags.join(', ') + ', ' : '')}"
             placeholder="e.g. tp53, organoids, spatial transcriptomics" autocomplete="off">
-          <datalist id="${id}">${allTags.map((t) => `<option value="${esc(t)}">`).join('')}</datalist>
-          <small class="muted">Comma-separated. Tags become concept nodes in the graph.</small>`;
+          ${names.length ? `<span class="tag-picks" data-tags="${esc(JSON.stringify(names.map((t) => t.tag)))}"></span>` : ''}
+          <small class="muted">Comma-separated, or click existing tags below. Tags become concept nodes in the graph.</small></span>`;
+}
+
+const PICK_MAX = 40;
+function renderPicks(field) {
+  const input = field.querySelector('.tag-input'); const box = field.querySelector('.tag-picks');
+  if (!input || !box) return;
+  let all; try { all = JSON.parse(box.dataset.tags || '[]'); } catch { all = []; }
+  const parts = input.value.split(/[,;]/);
+  const frag = (parts[parts.length - 1] || '').trim().toLowerCase();
+  const chosen = new Set(parseTags(parts.slice(0, -1).join(',')));
+  const current = new Set(parseTags(input.value));
+  const hits = all.filter((t) => !frag || t.toLowerCase().includes(frag));
+  const shown = hits.slice(0, PICK_MAX);
+  box.innerHTML = `<span class="muted small">Existing tags${frag ? ` matching “${esc(frag)}”` : ''}:</span> `
+    + (shown.length ? shown.map((t) => `<button type="button" class="tag-pick ${current.has(t.toLowerCase()) || chosen.has(t.toLowerCase()) ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</button>`).join(' ')
+      : '<span class="muted small">none — a new tag will be created</span>')
+    + (hits.length > shown.length ? ` <span class="muted small">+${hits.length - shown.length} more, type to filter</span>` : '');
+}
+if (typeof document !== 'undefined' && !globalThis.__tagPickWired) {
+  globalThis.__tagPickWired = true;
+  new MutationObserver(() => document.querySelectorAll('.tag-field:not([data-wired])').forEach((f) => { f.dataset.wired = '1'; renderPicks(f); }))
+    .observe(document.documentElement, { childList: true, subtree: true });
+  document.addEventListener('input', (e) => { const f = e.target.closest?.('.tag-field'); if (f && e.target.classList.contains('tag-input')) renderPicks(f); });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest?.('.tag-pick'); if (!b) return;
+    e.preventDefault();
+    const f = b.closest('.tag-field'); const input = f.querySelector('.tag-input');
+    const parts = input.value.split(/[,;]/);
+    const typed = (parts[parts.length - 1] || '').trim();
+    let tags = parseTags(parts.slice(0, -1).join(','));
+    const t = b.dataset.t.toLowerCase();
+    if (!typed && tags.includes(t)) tags = tags.filter((x) => x !== t);   // click again to remove
+    else if (!tags.includes(t)) tags.push(t);
+    input.value = tags.length ? tags.join(', ') + ', ' : '';
+    input.focus(); renderPicks(f);
+  });
 }
 
 export const readTags = (form, name = 'tags') => parseTags(form.elements[name]?.value);

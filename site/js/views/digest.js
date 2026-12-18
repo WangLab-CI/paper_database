@@ -97,7 +97,7 @@ export async function digestView(root, { params }) {
     const it = items.find((x) => x.id === b.closest('li').dataset.id);
     addPaperDialog({ title: it.title, doi: it.doi, pmid: it.pmid, journal: it.venue, year: it.pub_date ? +it.pub_date.slice(0, 4) : null, abstract: it.abstract, url: it.url,
       authors: (it.authors || '').split(', ').map((n) => { const p = n.trim().split(/\s+/); return p.length > 1 ? `${p.pop()}, ${p.join(' ')}` : n; }).join('; ') },
-    { tags: ['digest', ...(it.topics || []).filter((t) => t !== 'other').slice(0, 2)], onDone: (paper) => addedLink(b, paper) });
+    { tags: (it.topics || []).filter((t) => t !== 'other').slice(0, 2), onDone: (paper) => addedLink(b, paper) });
   }));
 }
 

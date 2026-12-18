@@ -383,3 +383,11 @@ ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px;
 .ws-tbl td { text-align: center; font-variant-numeric: tabular-nums; }
 .ws-tbl td:first-child { text-align: left; }
 .ws-gap { background: var(--del); font-weight: 700; }
+
+/* existing-tag picker under tag inputs */
+.tag-field { display: block; }
+.tag-picks { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 2px; max-height: 9.5em; overflow-y: auto; align-items: center; }
+.tag-pick { font: inherit; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line);
+  background: transparent; color: inherit; cursor: pointer; line-height: 1.6; }
+.tag-pick:hover { border-color: var(--accent); background: var(--hover); }
+.tag-pick.on { background: var(--accent); border-color: var(--accent); color: #fff; }

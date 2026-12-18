@@ -640,8 +640,19 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.digest-list > li').length === 3);
   await page.click('.digest-list li:has-text("Chromatin tracing") .dg-add');
   await page.waitForSelector('.modal .add-dlg');
-  if (!(await page.inputValue('.modal [name=tags]')).includes('digest')) throw new Error('default tag missing');
-  await page.selectOption('.modal [name=project]', { label: 'Organoid TP53 screen (idea)' });
+  const tv = await page.inputValue('.modal [name=tags]');
+  if (tv.includes('digest') || !tv.toLowerCase().includes('dna/chromatin imaging')) throw new Error('default tags wrong: ' + tv);
+  // existing tags are offered as chips; typing filters them, a click adds one
+  await page.waitForSelector('.modal .tag-picks .tag-pick');
+  await page.fill('.modal [name=tags]', 'dna/chromatin imaging, orga');
+  await page.dispatchEvent('.modal [name=tags]', 'input');
+  await page.waitForFunction(() => [...document.querySelectorAll('.modal .tag-pick')].every((b) => b.dataset.t.includes('orga')));
+  await page.click('.modal .tag-pick[data-t="organoids"]');
+  if (await page.inputValue('.modal [name=tags]') !== 'dna/chromatin imaging, organoids, ') throw new Error('tag pick did not add: ' + await page.inputValue('.modal [name=tags]'));
+  // a new project can be created from the dialog
+  await page.selectOption('.modal [name=project]', '__new');
+  await page.waitForSelector('.modal .new-proj:not([hidden])');
+  await page.fill('.modal [name=newProject]', 'Chromatin imaging in tumours');
   await page.selectOption('.modal [name=relation]', 'method');
   await page.check('.modal [name=direct]');
   await page.selectOption('.modal [name=field]', { label: 'Spatial tumour ecology' });
@@ -654,7 +665,9 @@ try {
     return p && { tags: p.tags, link: D.project_papers.find((l) => l.paper_id === p.id), field: D.fields.find((f) => f.name === 'Spatial tumour ecology')?.paper_ids.includes(p.id),
       note: D.paper_notes.find((n) => n.paper_id === p.id)?.reading_status };
   });
-  if (!added || !added.tags.includes('digest') || added.link?.relation !== 'method' || !added.link?.direct || !added.field || added.note !== 'to_read')
+  const np = await page.evaluate(() => window.__MOCK_DB__.projects.find((x) => x.title === 'Chromatin imaging in tumours'));
+  if (!np || added?.link?.project_id !== np.id) throw new Error('new project not created/linked: ' + JSON.stringify(np));
+  if (!added || added.tags.includes('digest') || !added.tags.includes('organoids') || added.link?.relation !== 'method' || !added.link?.direct || !added.field || added.note !== 'to_read')
     throw new Error('add dialog did not apply everything: ' + JSON.stringify(added));
   await shot('digest');
   await go('#/');
