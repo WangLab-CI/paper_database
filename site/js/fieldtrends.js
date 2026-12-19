@@ -118,8 +118,13 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 1000, trie
   };
   const years = async (filter) => new Map((await groupBy(filter, 'publication_year')).map((g) => [+g.key, g.count]));
   const count = async (filter) => (await get(`${OA}?filter=${encodeURIComponent(filter)}&per-page=1&select=id`)).meta?.count ?? 0;
+  // One page of works matching a filter, e.g. the papers behind a row of the Trends page.
+  const works = async (filter, { sort = 'cited_by_count:desc', page = 1, perPage = 10 } = {}) => {
+    const j = await get(`${OA}?filter=${encodeURIComponent(filter)}&sort=${sort}&per-page=${perPage}&page=${page}&select=id,doi,display_name,publication_year,cited_by_count,authorships,primary_location,type`);
+    return { count: j.meta?.count ?? 0, results: j.results || [] };
+  };
   const top = async (filter, n = 3) => (await get(`${OA}?filter=${encodeURIComponent(filter)}&sort=cited_by_count:desc&per-page=${n}&select=id,doi,display_name,publication_year,cited_by_count,authorships,primary_location`)).results || [];
-  return { get, groupBy, years, count, top };
+  return { get, groupBy, years, count, top, works };
 }
 
 // ---------------------------------------------------------------- pure metrics

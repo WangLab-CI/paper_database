@@ -11,6 +11,70 @@ import { addPaperDialog, addedLink } from './addbylink.js';
 const regionName = (() => { try { const d = new Intl.DisplayNames(['en'], { type: 'region' }); return (c) => { try { return d.of(String(c).toUpperCase()); } catch { return c; } }; } catch { return (c) => c; } })();
 const TREND = { rising: ['new', '▲ rising'], new: ['new', '★ new'], declining: ['rep', '▼ declining'], stable: ['ex', 'stable'] };
 const trendPill = (t) => (TREND[t.label] ? `<span class="pill ${TREND[t.label][0]}" title="${t.ratio ? `share in the last 3 complete years ÷ first 3 years = ${t.ratio.toFixed(2)}` : ''}">${TREND[t.label][1]}</span>` : `<span class="muted small">${esc(t.label)}</span>`);
+// "Papers" button for any row: lists the works behind it (filter = full OpenAlex filter).
+const papersBtn = (filter, label) => `<button type="button" class="small ghost tr-pbtn" data-papers="${esc(filter)}" data-label="${esc(label)}" title="List the papers">📄 Papers</button>`;
+const doiOf = (w) => (w.doi ? String(w.doi).replace(/^https?:\/\/doi\.org\//i, '').toLowerCase() : null);
+const workToCand = (w) => ({ title: w.display_name, year: w.publication_year, journal: w.primary_location?.source?.display_name, doi: doiOf(w),
+  authors: (w.authorships || []).map((x) => x.author?.display_name).filter(Boolean).map((n) => { const p = n.split(/\s+/); return p.length > 1 ? `${p.pop()}, ${p.join(' ')}` : n; }).join('; ') });
+const workLi = (w, i, inLib) => `<li class="row between"><span><a target="_blank" rel="noopener" href="${esc(w.doi || 'https://openalex.org/' + shortOa(w.id))}">${esc(w.display_name)}</a>
+  <div class="meta">${esc((w.authorships || []).slice(0, 3).map((x) => x.author?.display_name).join(', '))}${(w.authorships || []).length > 3 ? ' et al.' : ''} · ${w.publication_year || ''}
+    · <i>${esc(w.primary_location?.source?.display_name || '')}</i> · ${(w.cited_by_count || 0).toLocaleString()} citations</div></span>
+  ${inLib ? '<span class="pill ex">in library</span>' : `<button type="button" class="small" data-addw="${i}">Add</button>`}</li>`;
+
+// One click handler for every Papers button on the page.
+function wirePapers(out, oa) {
+  let libDois = null;
+  const libraryDois = async () => (libDois ||= fetchAll('papers', 'doi').then((r) => new Set(r.map((p) => p.doi).filter(Boolean).map((d) => d.toLowerCase()))).catch(() => new Set()));
+  out.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-papers]');
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    // the drawer goes right after the button's table row, or after its block
+    const tr = b.closest('tr');
+    let drawer = b._drawer;
+    if (drawer) { drawer.remove(); b._drawer = null; b.classList.remove('active'); return; }
+    if (tr) {
+      drawer = document.createElement('tr');
+      drawer.className = 'tr-drawer';
+      drawer.innerHTML = `<td colspan="${tr.children.length}"><div class="tr-plist"></div></td>`;
+      tr.after(drawer);
+    } else {
+      drawer = document.createElement('div');
+      drawer.className = 'tr-drawer card';
+      drawer.innerHTML = '<div class="tr-plist"></div>';
+      (b.closest('li, p, .tr-topic-btns') || b).after(drawer);
+    }
+    b._drawer = drawer; b.classList.add('active');
+    const box = drawer.querySelector('.tr-plist');
+    const st = { sort: 'cited_by_count:desc', page: 1, items: [] };
+    const load = async () => {
+      box.querySelector('.tr-more')?.remove();
+      box.insertAdjacentHTML('beforeend', '<p class="loading small">Loading papers…</p>');
+      try {
+        const [res, have] = await Promise.all([oa.works(b.dataset.papers, { sort: st.sort, page: st.page }), libraryDois()]);
+        box.querySelector('.loading')?.remove();
+        const start = st.items.length;
+        st.items.push(...res.results);
+        if (st.page === 1) {
+          box.innerHTML = `<div class="row wrap small tr-phead"><b>${esc(b.dataset.label)}</b> · ${res.count.toLocaleString()} works ·
+            <a href="#" data-sort="cited_by_count:desc" class="tag ${st.sort.startsWith('cited') ? 'active' : ''}">most cited</a>
+            <a href="#" data-sort="publication_date:desc" class="tag ${st.sort.startsWith('publication') ? 'active' : ''}">newest</a></div><ol class="list small tr-works"></ol>`;
+          box.querySelectorAll('[data-sort]').forEach((a) => (a.onclick = (ev) => { ev.preventDefault(); st.sort = a.dataset.sort; st.page = 1; st.items = []; box.innerHTML = ''; load(); }));
+        }
+        box.querySelector('.tr-works').insertAdjacentHTML('beforeend', res.results.map((w, k) => workLi(w, start + k, doiOf(w) && have.has(doiOf(w)))).join('')
+          || '<li class="muted">None</li>');
+        if (st.items.length < res.count && st.items.length < 100) box.insertAdjacentHTML('beforeend', '<button type="button" class="small tr-more">Show 10 more</button>');
+        box.querySelector('.tr-more')?.addEventListener('click', () => { st.page++; load(); });
+        box.querySelectorAll('[data-addw]:not([data-wired])').forEach((btn) => {
+          btn.dataset.wired = '1';
+          btn.onclick = () => addPaperDialog(workToCand(st.items[+btn.dataset.addw]), { onDone: (paper) => addedLink(btn, paper) });
+        });
+      } catch (err) { box.querySelector('.loading')?.remove(); box.insertAdjacentHTML('beforeend', `<p class="error small">${esc(err.message)}</p>`); }
+    };
+    load();
+  });
+}
+
 const pct = (x) => (x == null ? '–' : `${(x * 100).toFixed(x < 0.01 ? 2 : x < 0.1 ? 1 : 0)}%`);
 
 export async function trendsView(root, { params }) {
@@ -64,6 +128,7 @@ async function run(root, d) {
     ${sec('tr-overview', 'Size and growth')}${sec('tr-tech', 'Techniques over time')}${sec('tr-topics', 'Topics over time')}
     ${sec('tr-geo', 'Countries')}${sec('tr-who', 'Leading institutions and authors (last 5 years)')}${sec('tr-venues', 'Where it is published')}${sec('tr-land', 'Landmark papers')}`;
   const box = (id) => out.querySelector(`#${id}`);
+  wirePapers(out, oa);
   // A failed section keeps its heading, says why, and offers Retry (answers already fetched are cached).
   const failBox = (id, err, retry) => {
     const el = box(id);
@@ -149,7 +214,7 @@ async function techniques(el, oa, base, fieldYears, years, lib) {
     <tbody>${used.map((r) => `<tr class="tech-row" data-name="${esc(r.name)}" data-total="${r.total}" data-trend="${order[r.t.label] ?? 9}${(9 - (r.t.ratio || 0)).toFixed(3)}"><td><b>${esc(r.name)}</b></td>
       <td>${r.total.toLocaleString()}</td><td>${pct(r.total / (fieldTotal || 1))}</td><td>${strip(r.sh, years)}</td><td>${trendPill(r.t)}</td>
       ${libT ? `<td>${pct(libT.get(r.name) || 0)}</td>` : ''}</tr>
-      <tr class="tech-detail" hidden><td colspan="${libT ? 6 : 5}"><p class="small muted">Query: <code>${esc(TECH_QUERIES[r.name])}</code></p><div class="plat-out"></div></td></tr>`).join('')}</tbody></table>
+      <tr class="tech-detail" hidden><td colspan="${libT ? 6 : 5}"><p class="small muted">Query: <code>${esc(TECH_QUERIES[r.name])}</code> ${papersBtn(`${base},${searchFilter(TECH_QUERIES[r.name])}`, r.name)}</p><div class="plat-out"></div></td></tr>`).join('')}</tbody></table>
     ${rows.filter((r) => !r.total).length ? `<p class="muted small">Not found in this field: ${rows.filter((r) => !r.total).map((r) => esc(r.name)).join(', ')}.</p>` : ''}`;
   el.querySelectorAll('[data-sort]').forEach((a) => (a.onclick = (e) => {
     e.preventDefault();
@@ -175,7 +240,7 @@ async function techniques(el, oa, base, fieldYears, years, lib) {
       }));
       const all = prow.reduce((s, p) => s + p.total, 0);
       pout.innerHTML = `<table class="tbl"><thead><tr><th>Platform</th><th>Works</th><th>Share of platform mentions</th><th>Over time</th><th>Trend</th></tr></thead><tbody>
-        ${prow.sort((a, b) => b.total - a.total).map((p) => `<tr><td>${esc(p.name)} <span class="muted small">${esc(p.vendor)}</span></td><td>${p.total.toLocaleString()}</td>
+        ${prow.sort((a, b) => b.total - a.total).map((p) => `<tr><td>${esc(p.name)} <span class="muted small">${esc(p.vendor)}</span> ${p.total ? papersBtn(`${base},${searchFilter(p.q)}`, p.name) : ''}</td><td>${p.total.toLocaleString()}</td>
           <td>${pct(p.total / (all || 1))}</td><td>${strip(p.sh, years)}</td><td>${p.total ? trendPill(p.t) : ''}</td></tr>`).join('')}</tbody></table>`;
     } catch (err) { pout.innerHTML = `<p class="error">${esc(err.message)}</p>`; }
   }));
@@ -186,7 +251,7 @@ async function topics(el, oa, base, fieldYears, years) {
   const rows = await Promise.all(top.map(async (g) => {
     const ys = await oa.years(`${base},primary_topic.id:${shortOa(g.key)}`);
     const sh = shares(ys, fieldYears, years);
-    return { label: g.name, total: g.count, sh, t: trend(sh, years) };
+    return { label: g.name, key: shortOa(g.key), total: g.count, sh, t: trend(sh, years) };
   }));
   const hm = heatmap({
     rows, cols: years.map((y) => ({ label: String(y) })), values: rows.map((r) => r.sh.map((v) => v || 0)),
@@ -196,6 +261,7 @@ async function topics(el, oa, base, fieldYears, years) {
   el.innerHTML = `<h2>Topics over time</h2>
     <p class="muted small">The field's 15 largest OpenAlex topics (each work's primary topic); colour = share of the field's works that year. ▲ rising / ▼ declining share.</p>
     ${hm.html}
+    <p class="small tr-topic-btns">List papers by topic: ${rows.map((r) => papersBtn(`${base},primary_topic.id:${r.key}`, r.label).replace('📄 Papers', esc(r.label))).join(' ')}</p>
     ${tableView(['Topic', 'Works', 'Trend', ...years], rows.map((r) => [r.label, r.total, r.t.label, ...r.sh.map((v) => pct(v))]))}`;
   hm.bind(el);
 }
@@ -230,7 +296,7 @@ async function geography(el, oa, q, from, to) {
         const r = ne ? nl / ne : null;
         const pill = !ne ? (nl ? '<span class="pill new">new</span>' : '') : r >= 1.5 ? `<span class="pill new">▲ ${r.toFixed(1)}×</span>`
           : r <= 0.67 ? `<span class="pill rep">▼ ${r.toFixed(2)}×</span>` : `<span class="muted small">${r.toFixed(2)}×</span>`;
-        return `<tr><td>${esc(regionName(code(g.key)))}</td><td>${n(g.count)}</td>
+        return `<tr><td>${esc(regionName(code(g.key)))} ${papersBtn(`${trendFilter({ keywords: q, from, to })},authorships.countries:${code(g.key)}`, `${regionName(code(g.key))}, ${from}–${to}`)}</td><td>${n(g.count)}</td>
           <td>${n(ne)} <span class="muted small">(${pct(ne / (te || 1))})</span></td><td>${n(nl)} <span class="muted small">(${pct(nl / (tl || 1))})</span></td>
           <td>${pill}</td>${Y.map((m) => `<td>${n(m.get(g.key))}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>
     ${to > lastFull ? `<p class="muted small">* ${to} is not complete yet; it is shown but not used for Change.</p>` : ''}`;
@@ -241,16 +307,16 @@ async function who(el, oa, q, to) {
   const [inst, au] = await Promise.all([oa.groupBy(f, 'authorships.institutions.id', 25), oa.groupBy(f, 'authorships.author.id', 25)]);
   el.innerHTML = `<h2>Leading institutions and authors (${to - 4}–${to})</h2>
     <p class="muted small">By number of works in the field (any author position). Counts measure output, not influence; OpenAlex author disambiguation is imperfect.</p>
-    <div class="grid-2"><table class="tbl"><thead><tr><th>Institution</th><th>Works</th></tr></thead><tbody>${inst.filter((g) => g.name).slice(0, 20).map((g) => `<tr><td>${esc(g.name)}</td><td>${g.count}</td></tr>`).join('')}</tbody></table>
-    <table class="tbl"><thead><tr><th>Author</th><th>Works</th></tr></thead><tbody>${au.filter((g) => g.name).slice(0, 20).map((g) => `<tr><td><a target="_blank" rel="noopener" href="https://openalex.org/${esc(shortOa(g.key))}">${esc(g.name)}</a></td><td>${g.count}</td></tr>`).join('')}</tbody></table></div>`;
+    <div class="grid-2"><table class="tbl"><thead><tr><th>Institution</th><th>Works</th></tr></thead><tbody>${inst.filter((g) => g.name).slice(0, 20).map((g) => `<tr><td>${esc(g.name)} ${papersBtn(`${f},authorships.institutions.id:${shortOa(g.key)}`, `${g.name}, ${to - 4}–${to}`)}</td><td>${g.count}</td></tr>`).join('')}</tbody></table>
+    <table class="tbl"><thead><tr><th>Author</th><th>Works</th></tr></thead><tbody>${au.filter((g) => g.name).slice(0, 20).map((g) => `<tr><td><a target="_blank" rel="noopener" href="https://openalex.org/${esc(shortOa(g.key))}">${esc(g.name)}</a> ${papersBtn(`${f},authorships.author.id:${shortOa(g.key)}`, `${g.name}, ${to - 4}–${to}`)}</td><td>${g.count}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 async function venues(el, oa, base) {
   const [src, type] = await Promise.all([oa.groupBy(base, 'primary_location.source.id', 20), oa.groupBy(base, 'type', 10)]);
   const tot = type.reduce((s, x) => s + x.count, 0);
   el.innerHTML = `<h2>Where it is published</h2>
-    <p class="small">${type.map((t) => `${esc(t.name || t.key)}: <b>${pct(t.count / (tot || 1))}</b>`).join(' · ')}</p>
-    <table class="tbl"><thead><tr><th>Journal / server</th><th>Works</th></tr></thead><tbody>${src.filter((g) => g.name).slice(0, 15).map((g) => `<tr><td>${esc(g.name)}</td><td>${g.count.toLocaleString()}</td></tr>`).join('')}</tbody></table>`;
+    <p class="small">${type.map((t) => `${esc(t.name || t.key)}: <b>${pct(t.count / (tot || 1))}</b> ${papersBtn(`${base},type:${String(t.key).split('/').pop()}`, t.name || t.key)}`).join(' · ')}</p>
+    <table class="tbl"><thead><tr><th>Journal / server</th><th>Works</th></tr></thead><tbody>${src.filter((g) => g.name).slice(0, 15).map((g) => `<tr><td>${esc(g.name)} ${papersBtn(`${base},primary_location.source.id:${shortOa(g.key)}`, g.name)}</td><td>${g.count.toLocaleString()}</td></tr>`).join('')}</tbody></table>`;
 }
 
 async function landmarks(el, oa, q, from, to) {
@@ -265,9 +331,6 @@ async function landmarks(el, oa, q, from, to) {
       <button class="small" data-land="${i}:${k}">Add</button></li>`).join('') || '<li class="muted">None</li>'}</ul>`).join('')}`;
   el.querySelectorAll('[data-land]').forEach((btn) => (btn.onclick = () => {
     const [i, k] = btn.dataset.land.split(':').map(Number), w = res[i][k];
-    addPaperDialog({ title: w.display_name, year: w.publication_year, journal: w.primary_location?.source?.display_name,
-      doi: w.doi ? String(w.doi).replace(/^https?:\/\/doi\.org\//i, '').toLowerCase() : null,
-      authors: (w.authorships || []).map((x) => x.author?.display_name).filter(Boolean).map((n) => { const p = n.split(/\s+/); return p.length > 1 ? `${p.pop()}, ${p.join(' ')}` : n; }).join('; ') },
-    { tags: ['landmark'], onDone: (paper) => addedLink(btn, paper) });
+    addPaperDialog(workToCand(w), { tags: ['landmark'], onDone: (paper) => addedLink(btn, paper) });
   }));
 }

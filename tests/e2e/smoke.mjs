@@ -94,6 +94,13 @@ await page.route('https://api.openalex.org/**', (route) => {
   }
   else if (u.includes('group_by=primary_location.source.id')) body = { group_by: [{ key: 'https://openalex.org/S1', key_display_name: 'Nature Communications', count: 80 }] };
   else if (u.includes('group_by=type')) body = { group_by: [{ key: 'article', key_display_name: 'article', count: 900 }, { key: 'preprint', key_display_name: 'preprint', count: 100 }] };
+  else if (u.includes('authorships.countries:CN') && u.includes('select=')) {   // papers behind the China row
+    const newest = u.includes('sort=publication_date:desc');
+    body = { meta: { count: 2 }, results: [
+      { id: 'https://openalex.org/WC1', doi: 'https://doi.org/10.1/cn-cited', display_name: 'Highly cited China spatial study', publication_year: 2018, cited_by_count: 800, authorships: [{ author: { display_name: 'Wei Zhang' } }], primary_location: { source: { display_name: 'Cell' } } },
+      { id: 'https://openalex.org/WC2', doi: 'https://doi.org/10.1/cn-new', display_name: 'Newest China spatial study', publication_year: 2026, cited_by_count: 1, authorships: [], primary_location: { source: { display_name: 'bioRxiv' } } },
+    ][newest ? 'reverse' : 'slice']() };
+  }
   else if (u.includes('sort=cited_by_count:desc') && u.includes('title_and_abstract')) body = { results: [{ id: 'https://openalex.org/W5', doi: 'https://doi.org/10.1/land', display_name: 'A landmark spatial paper', publication_year: 2016, cited_by_count: 3000, authorships: [], primary_location: { source: { display_name: 'Cell' } } }] };
   else if (u.includes('group_by=authorships.author.id')) body = { group_by: [{ key: 'https://openalex.org/APS', key_display_name: 'Sam Spatial', count: 41 }, { key: 'https://openalex.org/A77', key_display_name: 'Lee Leader', count: 55 }] };
   else if (u.includes('group_by=authorships.institutions.id')) body = { group_by: [{ key: 'https://openalex.org/I9', key_display_name: 'Broad Institute', count: 120 }] };
@@ -705,6 +712,20 @@ try {
   await page.waitForSelector('#tr-geo tr:has-text("China") .pill:has-text("▲ 4.0×")');            // absolute counts, not share
   await page.waitForSelector('#tr-geo tr:has-text("United Kingdom") .pill:has-text("▼ 0.50×")');
   await page.waitForSelector('#tr-geo th:has-text("2024")');                                      // yearly counts for recent years
+  // the papers behind a row: most cited first, then newest; add one to the library
+  await page.click('#tr-geo tr:has-text("China") [data-papers]');
+  await page.waitForSelector('#tr-geo .tr-drawer .tr-works li:first-child:has-text("Highly cited China spatial study")');
+  await page.click('#tr-geo .tr-drawer [data-sort="publication_date:desc"]');
+  await page.waitForSelector('#tr-geo .tr-drawer .tr-works li:first-child:has-text("Newest China spatial study")');
+  await page.click('#tr-geo .tr-drawer li:has-text("Newest China spatial study") [data-addw]');
+  await page.click('.modal .add-dlg button.primary');
+  await page.waitForSelector('#tr-geo .tr-drawer li:has-text("Newest China spatial study") a:has-text("Added")');
+  await page.locator('#tr-geo').scrollIntoViewIfNeeded();
+  await shot('trends-papers');
+  await page.click('#tr-geo tr:has-text("China") [data-papers]');                                // closes again
+  await page.waitForSelector('#tr-geo .tr-drawer', { state: 'detached' });
+  if (await page.locator('#tr-venues [data-papers]').count() < 3 || !(await page.locator('#tr-who [data-papers]').count()) || !(await page.locator('#tr-topics [data-papers]').count()))
+    throw new Error('papers buttons missing from venues / who / topics');
   await page.waitForSelector('#tr-venues tr:has-text("Nature Communications")');
   await page.waitForSelector('#tr-land li:has-text("A landmark spatial paper")');
   await page.click('#tr-land li:has-text("A landmark spatial paper") [data-land]');

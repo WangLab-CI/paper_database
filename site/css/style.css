@@ -418,3 +418,12 @@ ol.digest-list > li { display: grid; grid-template-columns: 34px 1fr; gap: 12px;
 .tc-hidden summary { cursor: pointer; color: var(--muted); }
 .tag-more { font: inherit; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px dashed var(--line); background: transparent; color: var(--accent); cursor: pointer; }
 .tag-field[data-all="1"] .tag-picks { max-height: 22em; }
+
+/* Trends: papers behind a row */
+.tr-pbtn { padding: 0 6px; font-size: 12px; margin-left: 4px; white-space: nowrap; }
+.tr-pbtn.active { background: var(--hover); border-color: var(--accent); }
+.tr-drawer td { background: var(--hover); }
+div.tr-drawer { margin: 6px 0 10px; }
+.tr-plist .tr-works { margin: 6px 0; padding-left: 1.4em; }
+.tr-plist .tr-works li { padding: 4px 0; border-bottom: 1px solid var(--line); gap: 10px; }
+.tr-topic-btns .tr-pbtn { margin: 2px; }
