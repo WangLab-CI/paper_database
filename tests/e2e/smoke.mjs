@@ -36,9 +36,14 @@ const CDN = {
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+await page.addInitScript(() => { window.__OA_PACE_MS = 0; });   // the portal spaces OpenAlex requests ~1 s apart; not needed against the mock
 const errors = [];
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
-page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+page.on('console', (m) => {
+  if (m.type() !== 'error') return;
+  if (/status of 429/.test(m.text())) return;   // the simulated OpenAlex rate limit (trends test)
+  errors.push(`console: ${m.text()}`);
+});
 // Fake OpenAlex: paper 10.1000/a cites 10.1000/b; both share 3 references and 2 authors
 const oaAuth = (id, name, inst, cc) => ({ author: { id: `https://openalex.org/${id}`, display_name: name }, author_position: 'middle',
   institutions: [{ id: `https://openalex.org/I${inst}`, display_name: inst, country_code: cc }], countries: [cc] });
@@ -57,8 +62,10 @@ const OAW = {
 };
 const oaMeta = (id, title) => ({ id: `https://openalex.org/${id}`, doi: `https://doi.org/10.5555/${id.toLowerCase()}`, display_name: title, publication_year: 2015,
   cited_by_count: 1234, primary_location: { source: { display_name: 'Nature Methods' } }, authorships: [oaAuth('A9', 'Dee Founder', 'EMBL', 'DE')] });
+let oaLimited = 0;   // > 0: answer that many RNAi technique queries with 429 Too Many Requests
 await page.route('https://api.openalex.org/**', (route) => {
   const u = decodeURIComponent(route.request().url());
+  if (oaLimited > 0 && u.includes('"RNAi"')) { oaLimited--; return route.fulfill({ status: 429, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' }); }
   let body;
   if (u.includes('abstract_inverted_index')) {   // literature baseline sample
     const inv = (t) => { const o = {}; t.split(' ').forEach((w, i) => { (o[w] ||= []).push(i); }); return o; };
@@ -81,7 +88,10 @@ await page.route('https://api.openalex.org/**', (route) => {
   } else if (!u.includes('title_and_abstract') && u.includes('group_by=publication_year') && u.includes('from_publication_date') && !u.includes('primary_topic')) {
     body = { group_by: Array.from({ length: 15 }, (_, i) => ({ key: String(2012 + i), count: 1e6 })) };   // all literature
   } else if (u.includes('group_by=primary_topic.id')) body = { group_by: [{ key: 'https://openalex.org/T200', key_display_name: 'Spatial tumour ecology', count: 600 }] };
-  else if (u.includes('group_by=authorships.countries')) body = { group_by: [{ key: 'https://openalex.org/countries/GB', key_display_name: 'United Kingdom', count: 300 }, { key: 'https://openalex.org/countries/CN', key_display_name: 'China', count: 200 }] };
+  else if (u.includes('group_by=authorships.countries')) {
+    const early = /to_publication_date:201[0-6]-12-31/.test(u);   // early period: China smaller, UK larger
+    body = { group_by: [{ key: 'https://openalex.org/countries/GB', key_display_name: 'United Kingdom', count: early ? 600 : 300 }, { key: 'https://openalex.org/countries/CN', key_display_name: 'China', count: early ? 50 : 200 }] };
+  }
   else if (u.includes('group_by=primary_location.source.id')) body = { group_by: [{ key: 'https://openalex.org/S1', key_display_name: 'Nature Communications', count: 80 }] };
   else if (u.includes('group_by=type')) body = { group_by: [{ key: 'article', key_display_name: 'article', count: 900 }, { key: 'preprint', key_display_name: 'preprint', count: 100 }] };
   else if (u.includes('sort=cited_by_count:desc') && u.includes('title_and_abstract')) body = { results: [{ id: 'https://openalex.org/W5', doi: 'https://doi.org/10.1/land', display_name: 'A landmark spatial paper', publication_year: 2016, cited_by_count: 3000, authorships: [], primary_location: { source: { display_name: 'Cell' } } }] };
@@ -692,7 +702,9 @@ try {
   await page.click('#tr-tech tr.tech-row:has-text("Spatial transcriptomics")');
   await page.waitForSelector('#tr-tech .plat-out tr:has-text("MERFISH / MERSCOPE")');
   await page.waitForSelector('#tr-topics svg.heatmap');
-  await page.waitForSelector('#tr-geo tr:has-text("United Kingdom")');
+  await page.waitForSelector('#tr-geo tr:has-text("China") .pill:has-text("▲ 4.0×")');            // absolute counts, not share
+  await page.waitForSelector('#tr-geo tr:has-text("United Kingdom") .pill:has-text("▼ 0.50×")');
+  await page.waitForSelector('#tr-geo th:has-text("2024")');                                      // yearly counts for recent years
   await page.waitForSelector('#tr-venues tr:has-text("Nature Communications")');
   await page.waitForSelector('#tr-land li:has-text("A landmark spatial paper")');
   await page.click('#tr-land li:has-text("A landmark spatial paper") [data-land]');
@@ -702,6 +714,16 @@ try {
   await page.locator('#tr-tech').scrollIntoViewIfNeeded();
   await shot('trends');
   ok('field trends from all literature: growth, techniques (rising/declining, platforms), topics, countries, venues, landmarks');
+
+  // OpenAlex rate-limits (429): the queue pauses and retries instead of failing the section
+  oaLimited = 2;
+  await page.fill('#tf [name=to]', '2025');
+  await page.click('#tf button.primary');
+  await page.waitForSelector('#tr-overview p:has-text("works in 2012–2025")');
+  await page.waitForSelector('#tr-tech tr.tech-row:has-text("RNAi / shRNA")', { timeout: 40000 });
+  if (oaLimited !== 0) throw new Error('rate-limited request was not retried');
+  if (await page.locator('#tr-tech .error').count()) throw new Error('rate limit surfaced as an error');
+  ok('trends: OpenAlex 429 handled by pausing and retrying');
 
   // ---- Insights
   await go('#/insights?tab=trends&level=topic');

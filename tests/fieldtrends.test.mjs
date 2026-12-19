@@ -19,7 +19,7 @@ test('client: group_by, year counts, concurrency limit', async () => {
   let inFlight = 0, peak = 0;
   const fetchFn = async (u) => { inFlight++; peak = Math.max(peak, inFlight); await new Promise((r) => setTimeout(r, 5)); inFlight--;
     return { ok: true, json: async () => (u.includes('group_by=publication_year') ? { group_by: [{ key: '2020', count: 5 }, { key: '2021', count: 9 }] } : { meta: { count: 42 }, results: [] }) }; };
-  const c = makeClient({ fetchFn, concurrency: 2, pace: 0 });
+  const c = makeClient({ fetchFn, concurrency: 2, pace: 0, cache: noCache() });
   const ys = await Promise.all(Array.from({ length: 6 }, () => c.years('x')));
   assert.equal(ys[0].get(2021), 9);
   assert.ok(peak <= 2, `peak ${peak}`);
@@ -40,4 +40,30 @@ test('trend on shares: rising, declining, stable, new', () => {
 test('platforms of a class carry queries', () => {
   const st = platformsOf('Spatial transcriptomics');
   assert.ok(st.some((p) => p.name === 'MERFISH / MERSCOPE' && p.q.includes('MERFISH')));
+});
+
+const noCache = () => ({ get: () => null, set() {} });
+
+test('client: on 429 the queue pauses and the request is retried', async () => {
+  let calls = 0;
+  const fetchFn = async () => (++calls <= 2 ? { ok: false, status: 429, headers: { get: () => null } } : { ok: true, json: async () => ({ meta: { count: 7 } }) });
+  const c = makeClient({ fetchFn, pace: 0, baseDelay: 5, cache: noCache() });
+  assert.equal(await c.count('x'), 7);
+  assert.equal(calls, 3);
+});
+
+test('client: gives up with a clear message after the retries', async () => {
+  const fetchFn = async () => ({ ok: false, status: 429, headers: { get: () => null } });
+  const c = makeClient({ fetchFn, pace: 0, baseDelay: 1, tries: 3, cache: noCache() });
+  await assert.rejects(c.count('x'), /OpenAlex is limiting requests \(429/);
+});
+
+test('client: cached answers are not fetched again', async () => {
+  let calls = 0;
+  const store = new Map();
+  const cache = { get: (u) => store.get(u) || null, set: (u, v) => store.set(u, v) };
+  const fetchFn = async () => { calls++; return { ok: true, json: async () => ({ meta: { count: 3 } }) }; };
+  const c = makeClient({ fetchFn, pace: 0, cache });
+  await c.count('x'); await c.count('x');
+  assert.equal(calls, 1);
 });

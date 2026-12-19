@@ -12,6 +12,13 @@ const normDoi = (d) => (d ? String(d).toLowerCase().trim() : null);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Name the service in error messages ("OpenAlex 429", not a generic host).
+export function serviceName(url) {
+  const h = new URL(url).hostname;
+  return h.includes('openalex') ? 'OpenAlex' : h.includes('ncbi') ? 'PubMed' : h.includes('ebi.ac.uk') ? 'Europe PMC'
+    : h.includes('crossref') ? 'Crossref' : h.includes('clinicaltrials') ? 'ClinicalTrials.gov' : h;
+}
+
 // Retry transient failures (429 / 5xx / network) with exponential back-off, honouring Retry-After.
 export async function fetchJson(url, fetchFn, { tries = 4, baseDelay = 1500 } = {}) {
   let last;
@@ -19,7 +26,7 @@ export async function fetchJson(url, fetchFn, { tries = 4, baseDelay = 1500 } = 
     try {
       const r = await fetchFn(url);
       if (r.ok) return await r.json();
-      last = new Error(`${new URL(url).hostname.includes('ncbi') ? 'PubMed' : 'Europe PMC'} ${r.status}`);
+      last = new Error(`${serviceName(url)} ${r.status}`);
       if (r.status !== 429 && r.status < 500) throw last;               // a real error: do not retry
       const ra = +(r.headers?.get?.('Retry-After') || 0);
       await sleep(ra ? ra * 1000 : baseDelay * 2 ** a);

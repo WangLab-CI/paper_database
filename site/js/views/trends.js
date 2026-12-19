@@ -50,13 +50,32 @@ async function run(root, d) {
   const from = +d.from, to = +d.to, years = yearRange(from, to);
   const base = trendFilter({ keywords: d.q, from, to });
   if (!base) { out.innerHTML = '<p class="error">Enter field terms.</p>'; return; }
-  const oa = makeClient();
+  // One OpenAlex request at a time, ~1 s apart, so OpenAlex does not block the page.
+  // Answers are cached in this browser for 3 days, so reopening a field is instant.
+  const status = () => out.querySelector('#tr-status');
+  const oa = makeClient({ pace: globalThis.__OA_PACE_MS ?? 1000, onProgress: ({ queued, done }) => {
+    const el = status(); if (!el) return;
+    el.hidden = !queued;
+    el.textContent = `Fetching from OpenAlex one request per second to stay within its limits: ${done} done, ${queued} to go (about ${Math.ceil(queued * 1.3)} s). Results are kept for 3 days.`;
+  } });
   const sec = (id, title) => `<section class="card" id="${id}"><h2>${title}</h2><div class="loading">Counting…</div></section>`;
   out.innerHTML = `<p class="small muted">OpenAlex filter: <code>${esc(base)}</code></p>
+    <p class="small tr-status" id="tr-status" hidden></p>
     ${sec('tr-overview', 'Size and growth')}${sec('tr-tech', 'Techniques over time')}${sec('tr-topics', 'Topics over time')}
     ${sec('tr-geo', 'Countries')}${sec('tr-who', 'Leading institutions and authors (last 5 years)')}${sec('tr-venues', 'Where it is published')}${sec('tr-land', 'Landmark papers')}`;
   const box = (id) => out.querySelector(`#${id}`);
-  const failBox = (id, err) => { box(id).querySelector('.loading')?.remove(); box(id).insertAdjacentHTML('beforeend', `<p class="error">OpenAlex: ${esc(err.message || err)}</p>`); };
+  // A failed section keeps its heading, says why, and offers Retry (answers already fetched are cached).
+  const failBox = (id, err, retry) => {
+    const el = box(id);
+    el.querySelector('.loading')?.remove();
+    el.querySelector('.tr-fail')?.remove();
+    const msg = String(err?.message || err);
+    el.insertAdjacentHTML('beforeend', `<p class="error tr-fail">${esc(/^OpenAlex/.test(msg) ? msg : 'OpenAlex: ' + msg)}
+      ${retry ? ' <button type="button" class="small">Retry</button>' : ''}</p>`);
+    const b = el.querySelector('.tr-fail button');
+    if (b) b.onclick = () => { el.querySelector('.tr-fail').remove(); el.insertAdjacentHTML('beforeend', '<div class="loading">Counting…</div>'); retry(); };
+  };
+  const section = (id, fn) => { const go = () => fn().catch((err) => failBox(id, err, go)); go(); };
 
   // library papers in this field (optional comparison)
   let lib = null;
@@ -81,15 +100,16 @@ async function run(root, d) {
       ${bars(years, years.map((yy) => fy.get(yy) || 0), 'works per year')}
       ${bars(years, perMillion.map((v) => (v == null ? 0 : Math.round(v))), 'per million works published that year (corrects for the growth of all science)')}
       ${tableView(['Year', 'Works', 'Per million works'], years.map((yy, i) => [yy, fy.get(yy) || 0, perMillion[i] == null ? '' : Math.round(perMillion[i])]))}`;
-  } catch (err) { failBox('tr-overview', err); return; }
+  } catch (err) { failBox('tr-overview', err, () => run(root, d)); return; }
 
   // ---- techniques
-  techniques(box('tr-tech'), oa, base, fieldYears, years, lib).catch((err) => failBox('tr-tech', err));
-  topics(box('tr-topics'), oa, base, fieldYears, years).catch((err) => failBox('tr-topics', err));
-  geography(box('tr-geo'), oa, d.q, from, to).catch((err) => failBox('tr-geo', err));
-  who(box('tr-who'), oa, d.q, to).catch((err) => failBox('tr-who', err));
-  venues(box('tr-venues'), oa, base).catch((err) => failBox('tr-venues', err));
-  landmarks(box('tr-land'), oa, d.q, from, to).catch((err) => failBox('tr-land', err));
+  // queued smallest first so most of the page fills in while the ~45 technique counts run
+  section('tr-geo', () => geography(box('tr-geo'), oa, d.q, from, to));
+  section('tr-who', () => who(box('tr-who'), oa, d.q, to));
+  section('tr-venues', () => venues(box('tr-venues'), oa, base));
+  section('tr-land', () => landmarks(box('tr-land'), oa, d.q, from, to));
+  section('tr-topics', () => topics(box('tr-topics'), oa, base, fieldYears, years));
+  section('tr-tech', () => techniques(box('tr-tech'), oa, base, fieldYears, years, lib));
 }
 
 function bars(years, vals, caption) {
@@ -180,21 +200,40 @@ async function topics(el, oa, base, fieldYears, years) {
   hm.bind(el);
 }
 
+// Countries: growth judged on absolute output (works per period), not share.
+// Periods are complete calendar years only, so a part-year does not read as decline.
 async function geography(el, oa, q, from, to) {
-  const mid = Math.max(from + 4, to - 4);
-  const early = trendFilter({ keywords: q, from, to: Math.min(from + 4, to) }), late = trendFilter({ keywords: q, from: mid, to });
-  const [all, e, l] = await Promise.all([trendFilter({ keywords: q, from, to }), early, late].map((f) => oa.groupBy(f, 'authorships.countries', 40)));
+  const lastFull = Math.min(to, new Date().getFullYear() - 1);
+  const span = Math.max(1, Math.min(5, Math.floor((lastFull - from + 1) / 2)));
+  const e0 = from, e1 = from + span - 1, l0 = lastFull - span + 1, l1 = lastFull;
+  const recent = yearRange(Math.max(from, to - 4), to);
+  const queries = [trendFilter({ keywords: q, from, to }), trendFilter({ keywords: q, from: e0, to: e1 }), trendFilter({ keywords: q, from: l0, to: l1 }),
+    ...recent.map((y) => trendFilter({ keywords: q, from: y, to: y }))];
+  const [all, e, l, ...perYear] = await Promise.all(queries.map((f) => oa.groupBy(f, 'authorships.countries', 50)));
+  const M = (g) => new Map(g.map((x) => [x.key, x.count]));
+  const E = M(e), L = M(l), Y = perYear.map(M);
   const tot = (g) => g.reduce((s, x) => s + x.count, 0);
-  const E = new Map(e.map((x) => [x.key, x.count])), L = new Map(l.map((x) => [x.key, x.count]));
   const te = tot(e), tl = tot(l);
+  const fieldRatio = te ? tl / te : null;
   const code = (k) => String(k).split('/').pop();
+  const n = (v) => (v || 0).toLocaleString();
   el.innerHTML = `<h2>Countries</h2>
-    <p class="muted small">Works with at least one author affiliated in each country (whole counting). Share = that country's works ÷ all country assignments in the period;
-      compares ${from}–${Math.min(from + 4, to)} with ${mid}–${to}.</p>
-    <table class="tbl"><thead><tr><th>Country</th><th>Works ${from}–${to}</th><th>Share ${from}–${Math.min(from + 4, to)}</th><th>Share ${mid}–${to}</th><th></th></tr></thead><tbody>
-      ${all.slice(0, 20).map((g) => { const se = (E.get(g.key) || 0) / (te || 1), sl = (L.get(g.key) || 0) / (tl || 1); const r = se ? sl / se : null;
-        return `<tr><td>${esc(regionName(code(g.key)))}</td><td>${g.count.toLocaleString()}</td><td>${pct(se)}</td><td>${pct(sl)}</td>
-          <td>${r == null ? '<span class="pill new">new</span>' : r >= 1.5 ? '<span class="pill new">▲ growing</span>' : r <= 0.67 ? '<span class="pill rep">▼ shrinking</span>' : ''}</td></tr>`; }).join('')}</tbody></table>`;
+    <p class="muted small">Works with at least one author affiliated in each country (whole counting, so a paper can count for several countries).
+      <b>Change</b> compares the number of works in ${e0}–${e1} with ${l0}–${l1} (complete years only): ▲ growing at ≥1.5×, ▼ shrinking at ≤0.67×.
+      ${fieldRatio ? `For reference, all country assignments in the field changed ${fieldRatio.toFixed(2)}× over the same periods.` : ''}
+      Share = the country's works ÷ all country assignments in that period.</p>
+    <div class="hm-wrap"><table class="tbl tr-geo-tbl"><thead><tr><th>Country</th><th>Works ${from}–${to}</th>
+      <th>${e0}–${e1}<br><span class="muted small">works (share)</span></th><th>${l0}–${l1}<br><span class="muted small">works (share)</span></th><th>Change</th>
+      ${recent.map((y) => `<th>${y}${y > lastFull ? '*' : ''}</th>`).join('')}</tr></thead><tbody>
+      ${all.slice(0, 20).map((g) => {
+        const ne = E.get(g.key) || 0, nl = L.get(g.key) || 0;
+        const r = ne ? nl / ne : null;
+        const pill = !ne ? (nl ? '<span class="pill new">new</span>' : '') : r >= 1.5 ? `<span class="pill new">▲ ${r.toFixed(1)}×</span>`
+          : r <= 0.67 ? `<span class="pill rep">▼ ${r.toFixed(2)}×</span>` : `<span class="muted small">${r.toFixed(2)}×</span>`;
+        return `<tr><td>${esc(regionName(code(g.key)))}</td><td>${n(g.count)}</td>
+          <td>${n(ne)} <span class="muted small">(${pct(ne / (te || 1))})</span></td><td>${n(nl)} <span class="muted small">(${pct(nl / (tl || 1))})</span></td>
+          <td>${pill}</td>${Y.map((m) => `<td>${n(m.get(g.key))}</td>`).join('')}</tr>`; }).join('')}</tbody></table></div>
+    ${to > lastFull ? `<p class="muted small">* ${to} is not complete yet; it is shown but not used for Change.</p>` : ''}`;
 }
 
 async function who(el, oa, q, to) {

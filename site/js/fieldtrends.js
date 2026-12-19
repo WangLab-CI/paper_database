@@ -3,7 +3,6 @@
 // field definition, optionally AND a technique / topic / country.
 // Pure helpers are tested in tests/fieldtrends.test.mjs.
 import { fieldTermsToQuery, PLATFORMS } from './platforms.js';
-import { fetchJson } from './idresolve.js';
 
 const OA = 'https://api.openalex.org/works';
 
@@ -70,17 +69,49 @@ export function trendFilter({ keywords = '', topicIds = [], from, to, extra = []
 // OpenAlex rejects commas inside a filter value; our queries never contain one, but be safe.
 export const searchFilter = (q) => `title_and_abstract.search:(${String(q).replace(/,/g, ' ')})`;
 
-export function makeClient({ fetchFn = fetch, concurrency = 4, pace = 150 } = {}) {
-  let active = 0;
+// OpenAlex client for pages that send many count queries (Trends: ~80 per field).
+// - one request at a time, `pace` ms between the end of one and the start of the next
+//   (default ~1 s: well under OpenAlex's limits, so the page is not blocked);
+// - should a 429 (too many requests) still come back, the WHOLE queue pauses
+//   (Retry-After, else 2, 4, 8… s) and the request is retried;
+// - onProgress({ queued, done }) after every change, for a status line;
+// - answers are cached in this browser for `ttlHours` (counts change slowly), so
+//   reopening a field does not query again.
+export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 1000, tries = 6, baseDelay = 2000, cache = browserCache(), ttlHours = 72, onProgress = () => {} } = {}) {
+  let active = 0, pausedUntil = 0, strikes = 0, done = 0;
+  const progress = () => { try { onProgress({ queued: queue.length + active, done }); } catch { /* display only */ } };
   const queue = [];
   const run = () => {
     if (active >= concurrency || !queue.length) return;
+    const wait = pausedUntil - Date.now();
+    if (wait > 0) { setTimeout(run, wait); return; }
     active++;
-    const { url, resolve, reject } = queue.shift();
-    fetchJson(url, fetchFn, { tries: 4, baseDelay: 1200 }).then(resolve, reject)
-      .finally(() => setTimeout(() => { active--; run(); }, pace));
+    const job = queue.shift();
+    attempt(job).finally(() => setTimeout(() => { active--; progress(); run(); }, pace));
+    run();
   };
-  const get = (url) => new Promise((resolve, reject) => { queue.push({ url, resolve, reject }); run(); });
+  const attempt = async (job) => {
+    try {
+      const r = await fetchFn(job.url);
+      if (r.ok) { strikes = 0; const j = await r.json(); cache.set(job.url, j, ttlHours); done++; job.resolve(j); return; }
+      if ((r.status === 429 || r.status >= 500) && ++job.n < tries) {
+        const ra = +(r.headers?.get?.('Retry-After') || 0);
+        strikes++;
+        pausedUntil = Math.max(pausedUntil, Date.now() + (ra ? ra * 1000 : baseDelay * 2 ** Math.min(strikes - 1, 4)));
+        queue.unshift(job);                 // retry it first once the pause is over
+        return;
+      }
+      job.reject(new Error(r.status === 429 ? 'OpenAlex is limiting requests (429 Too Many Requests). Wait a minute and retry.' : `OpenAlex ${r.status}`));
+    } catch (e) {
+      if (++job.n < tries) { pausedUntil = Math.max(pausedUntil, Date.now() + baseDelay); queue.unshift(job); return; }
+      job.reject(new Error(`OpenAlex could not be reached (${e.message || e})`));
+    }
+  };
+  const get = (url) => {
+    const hit = cache.get(url);
+    if (hit) return Promise.resolve(hit);
+    return new Promise((resolve, reject) => { queue.push({ url, resolve, reject, n: 0 }); progress(); run(); });
+  };
   const groupBy = async (filter, key, perPage = 200) => {
     const j = await get(`${OA}?filter=${encodeURIComponent(filter)}&group_by=${key}&per_page=${perPage}`);
     return (j.group_by || []).map((g) => ({ key: g.key, name: g.key_display_name, count: g.count }));
@@ -113,3 +144,36 @@ export function trend(shareSeries, years, { k = 3, lastComplete = new Date().get
 
 // Platforms of one class, with their literature queries.
 export const platformsOf = (cls) => PLATFORMS.filter((p) => p.cls === cls).map((p) => ({ name: p.name, vendor: p.vendor, q: p.q }));
+
+// Small URL → JSON cache in localStorage (per browser). Silently does nothing when
+// storage is blocked or full.
+export function browserCache(prefix = 'oa:') {
+  const ls = (() => { try { return globalThis.localStorage || null; } catch { return null; } })();
+  const mem = new Map();
+  const keyOf = (url) => prefix + url;
+  return {
+    get(url) {
+      if (mem.has(url)) return mem.get(url);
+      if (!ls) return null;
+      try {
+        const raw = ls.getItem(keyOf(url)); if (!raw) return null;
+        const { exp, v } = JSON.parse(raw);
+        if (Date.now() > exp) { ls.removeItem(keyOf(url)); return null; }
+        mem.set(url, v); return v;
+      } catch { return null; }
+    },
+    set(url, v, ttlHours) {
+      mem.set(url, v);
+      if (!ls) return;
+      const put = () => ls.setItem(keyOf(url), JSON.stringify({ t: Date.now(), exp: Date.now() + ttlHours * 3600e3, v }));
+      try { put(); } catch {
+        try {   // full: drop the oldest half of our entries and try once more
+          const mine = [];
+          for (let i = 0; i < ls.length; i++) { const k = ls.key(i); if (k?.startsWith(prefix)) mine.push([k, JSON.parse(ls.getItem(k)).t || 0]); }
+          mine.sort((a, b) => a[1] - b[1]).slice(0, Math.max(1, Math.floor(mine.length / 2))).forEach(([k]) => ls.removeItem(k));
+          put();
+        } catch { /* give up quietly */ }
+      }
+    },
+  };
+}
