@@ -738,8 +738,15 @@ try {
 
   // OpenAlex rate-limits (429): the queue pauses and retries instead of failing the section
   oaLimited = 2;
+  await page.evaluate(() => { window.__OA_PACE_MS = 60; });                    // slow enough to watch the progress bar
   await page.fill('#tf [name=to]', '2025');
   await page.click('#tf button.primary');
+  await page.waitForSelector('#tr-status:not([hidden]) .tr-ptext:has-text("requests done")');
+  await page.waitForSelector('#tr-tech .loading:has-text("requests for this section done")');
+  await page.locator('#tr-status').scrollIntoViewIfNeeded();
+  await shot('trends-progress');
+  await page.waitForSelector('#tr-status .tr-ptext:has-text("Done:")', { timeout: 60000 });
+  await page.evaluate(() => { window.__OA_PACE_MS = 0; });
   await page.waitForSelector('#tr-overview p:has-text("works in 2012–2025")');
   await page.waitForSelector('#tr-tech tr.tech-row:has-text("RNAi / shRNA")', { timeout: 40000 });
   if (oaLimited !== 0) throw new Error('rate-limited request was not retried');

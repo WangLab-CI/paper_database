@@ -114,17 +114,49 @@ async function run(root, d) {
   const from = +d.from, to = +d.to, years = yearRange(from, to);
   const base = trendFilter({ keywords: d.q, from, to });
   if (!base) { out.innerHTML = '<p class="error">Enter field terms.</p>'; return; }
-  // One OpenAlex request at a time, ~1 s apart, so OpenAlex does not block the page.
+  // One OpenAlex request at a time, 0.5 s apart, so OpenAlex does not block the page.
   // Answers are cached in this browser for 3 days, so reopening a field is instant.
-  const status = () => out.querySelector('#tr-status');
-  const oa = makeClient({ pace: globalThis.__OA_PACE_MS ?? 1000, onProgress: ({ queued, done }) => {
-    const el = status(); if (!el) return;
-    el.hidden = !queued;
-    el.textContent = `Fetching from OpenAlex one request per second to stay within its limits: ${done} done, ${queued} to go (about ${Math.ceil(queued * 1.3)} s). Results are kept for 3 days.`;
+  // A progress bar (with time left, and any pause OpenAlex asks for) is refreshed every second.
+  const t0 = Date.now();
+  let last = { queued: 0, done: 0, cached: 0, pausedUntil: 0 }, timer = null;
+  const drawProgress = () => {
+    const el = out.querySelector('#tr-status');
+    if (!el || !el.isConnected) { clearInterval(timer); timer = null; return; }
+    const { queued, done, cached, pausedUntil } = last;
+    const total = done + queued;
+    const bar = el.querySelector('progress');
+    if (!queued) {
+      clearInterval(timer); timer = null;
+      el.querySelector('.tr-ptext').textContent = `Done: ${done} OpenAlex requests${cached ? `, ${cached} answers from this browser's cache` : ''}, in ${Math.round((Date.now() - t0) / 1000)} s.`;
+      el.querySelector('.tr-eta').textContent = '';
+      bar.max = 1; bar.value = 1;
+      setTimeout(() => { if (!last.queued) el.hidden = true; }, 5000);
+      return;
+    }
+    el.hidden = false;
+    bar.max = total; bar.value = done;
+    const perReq = done >= 3 ? (Date.now() - t0) / done : 900;
+    const wait = Math.max(0, pausedUntil - Date.now());
+    el.querySelector('.tr-ptext').textContent = wait
+      ? `OpenAlex asked the page to slow down: waiting ${Math.ceil(wait / 1000)} s, then continuing (${done} of ${total} requests done).`
+      : `Fetching from OpenAlex, one request every 0.5 s: ${done} of ${total} requests done.`;
+    el.querySelector('.tr-eta').textContent = `about ${Math.max(1, Math.round((queued * perReq + wait) / 1000))} s left`;
+  };
+  const oa = makeClient({ pace: globalThis.__OA_PACE_MS ?? 500, onProgress: (p) => {
+    last = p;
+    if (!timer && p.queued) timer = setInterval(drawProgress, 1000);
+    drawProgress();
   } });
+  // per-section counter in each section's loading line
+  const scoped = (id) => {
+    const c = { req: 0, done: 0 };
+    const tick = () => { const l = out.querySelector(`#${id} .loading`); if (l) l.textContent = `Counting… ${c.done} of ${c.req} requests for this section done${c.done < c.req ? ' (queued behind the others)' : ''}`; };
+    const wrap = (fn) => async (...a) => { c.req++; tick(); try { return await fn(...a); } finally { c.done++; tick(); } };
+    return { ...oa, groupBy: wrap(oa.groupBy), years: wrap(oa.years), count: wrap(oa.count), top: wrap(oa.top) };
+  };
   const sec = (id, title) => `<section class="card" id="${id}"><h2>${title}</h2><div class="loading">Counting…</div></section>`;
   out.innerHTML = `<p class="small muted">OpenAlex filter: <code>${esc(base)}</code></p>
-    <p class="small tr-status" id="tr-status" hidden></p>
+    <div class="tr-progress" id="tr-status" hidden><div class="row between small"><span class="tr-ptext"></span><span class="tr-eta muted"></span></div><progress value="0" max="1"></progress></div>
     ${sec('tr-overview', 'Size and growth')}${sec('tr-tech', 'Techniques over time')}${sec('tr-topics', 'Topics over time')}
     ${sec('tr-geo', 'Countries')}${sec('tr-who', 'Leading institutions and authors (last 5 years)')}${sec('tr-venues', 'Where it is published')}${sec('tr-land', 'Landmark papers')}`;
   const box = (id) => out.querySelector(`#${id}`);
@@ -153,7 +185,8 @@ async function run(root, d) {
   let fieldYears;
   try {
     const allYearsFilter = `from_publication_date:${from}-01-01,to_publication_date:${to}-12-31,type:article|review|preprint`;
-    const [fy, ay] = await Promise.all([oa.years(base), oa.years(allYearsFilter)]);
+    const so = scoped('tr-overview');
+    const [fy, ay] = await Promise.all([so.years(base), so.years(allYearsFilter)]);
     fieldYears = fy;
     const total = years.reduce((s, yy) => s + (fy.get(yy) || 0), 0);
     const perMillion = years.map((yy) => (ay.get(yy) ? ((fy.get(yy) || 0) / ay.get(yy)) * 1e6 : null));
@@ -169,12 +202,12 @@ async function run(root, d) {
 
   // ---- techniques
   // queued smallest first so most of the page fills in while the ~45 technique counts run
-  section('tr-geo', () => geography(box('tr-geo'), oa, d.q, from, to));
-  section('tr-who', () => who(box('tr-who'), oa, d.q, to));
-  section('tr-venues', () => venues(box('tr-venues'), oa, base));
-  section('tr-land', () => landmarks(box('tr-land'), oa, d.q, from, to));
-  section('tr-topics', () => topics(box('tr-topics'), oa, base, fieldYears, years));
-  section('tr-tech', () => techniques(box('tr-tech'), oa, base, fieldYears, years, lib));
+  section('tr-geo', () => geography(box('tr-geo'), scoped('tr-geo'), d.q, from, to));
+  section('tr-who', () => who(box('tr-who'), scoped('tr-who'), d.q, to));
+  section('tr-venues', () => venues(box('tr-venues'), scoped('tr-venues'), base));
+  section('tr-land', () => landmarks(box('tr-land'), scoped('tr-land'), d.q, from, to));
+  section('tr-topics', () => topics(box('tr-topics'), scoped('tr-topics'), base, fieldYears, years));
+  section('tr-tech', () => techniques(box('tr-tech'), scoped('tr-tech'), base, fieldYears, years, lib));
 }
 
 function bars(years, vals, caption) {
@@ -193,10 +226,8 @@ const strip = (sh, years) => {
 
 async function techniques(el, oa, base, fieldYears, years, lib) {
   const names = Object.keys(TECH_QUERIES);
-  let done = 0;
   const rows = await Promise.all(names.map(async (name) => {
     const ys = await oa.years(`${base},${searchFilter(TECH_QUERIES[name])}`);
-    const loading = el.querySelector('.loading'); if (loading) loading.textContent = `Counting… ${++done} / ${names.length} techniques`;
     const total = years.reduce((s, y) => s + (ys.get(y) || 0), 0);
     const sh = shares(ys, fieldYears, years);
     return { name, total, sh, t: trend(sh, years) };

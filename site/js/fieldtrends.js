@@ -71,15 +71,15 @@ export const searchFilter = (q) => `title_and_abstract.search:(${String(q).repla
 
 // OpenAlex client for pages that send many count queries (Trends: ~80 per field).
 // - one request at a time, `pace` ms between the end of one and the start of the next
-//   (default ~1 s: well under OpenAlex's limits, so the page is not blocked);
+//   (default 0.5 s: well under OpenAlex's limits, so the page is not blocked);
 // - should a 429 (too many requests) still come back, the WHOLE queue pauses
 //   (Retry-After, else 2, 4, 8… s) and the request is retried;
-// - onProgress({ queued, done }) after every change, for a status line;
+// - onProgress({ queued, done, cached, pausedUntil }) after every change, for a progress bar;
 // - answers are cached in this browser for `ttlHours` (counts change slowly), so
 //   reopening a field does not query again.
-export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 1000, tries = 6, baseDelay = 2000, cache = browserCache(), ttlHours = 72, onProgress = () => {} } = {}) {
-  let active = 0, pausedUntil = 0, strikes = 0, done = 0;
-  const progress = () => { try { onProgress({ queued: queue.length + active, done }); } catch { /* display only */ } };
+export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries = 6, baseDelay = 2000, cache = browserCache(), ttlHours = 72, onProgress = () => {} } = {}) {
+  let active = 0, pausedUntil = 0, strikes = 0, done = 0, cached = 0;
+  const progress = () => { try { onProgress({ queued: queue.length + active, done, cached, pausedUntil }); } catch { /* display only */ } };
   const queue = [];
   const run = () => {
     if (active >= concurrency || !queue.length) return;
@@ -99,6 +99,7 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 1000, trie
         strikes++;
         pausedUntil = Math.max(pausedUntil, Date.now() + (ra ? ra * 1000 : baseDelay * 2 ** Math.min(strikes - 1, 4)));
         queue.unshift(job);                 // retry it first once the pause is over
+        progress();
         return;
       }
       job.reject(new Error(r.status === 429 ? 'OpenAlex is limiting requests (429 Too Many Requests). Wait a minute and retry.' : `OpenAlex ${r.status}`));
@@ -109,7 +110,7 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 1000, trie
   };
   const get = (url) => {
     const hit = cache.get(url);
-    if (hit) return Promise.resolve(hit);
+    if (hit) { cached++; return Promise.resolve(hit); }
     return new Promise((resolve, reject) => { queue.push({ url, resolve, reject, n: 0 }); progress(); run(); });
   };
   const groupBy = async (filter, key, perPage = 200) => {
