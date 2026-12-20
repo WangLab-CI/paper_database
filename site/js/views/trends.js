@@ -130,7 +130,7 @@ async function run(root, d) {
       el.querySelector('.tr-ptext').textContent = `Done: ${done} OpenAlex requests${cached ? `, ${cached} answers from this browser's cache` : ''}, in ${Math.round((Date.now() - t0) / 1000)} s.`;
       el.querySelector('.tr-eta').textContent = '';
       bar.max = 1; bar.value = 1;
-      setTimeout(() => { if (!last.queued) el.hidden = true; }, 5000);
+      setTimeout(() => { if (!last.queued && !out.querySelector('.tr-libnote')?.textContent.includes('Loading')) el.hidden = true; }, 5000);
       return;
     }
     el.hidden = false;
@@ -156,7 +156,8 @@ async function run(root, d) {
   };
   const sec = (id, title) => `<section class="card" id="${id}"><h2>${title}</h2><div class="loading">Counting…</div></section>`;
   out.innerHTML = `<p class="small muted">OpenAlex filter: <code>${esc(base)}</code></p>
-    <div class="tr-progress" id="tr-status" hidden><div class="row between small"><span class="tr-ptext"></span><span class="tr-eta muted"></span></div><progress value="0" max="1"></progress></div>
+    <div class="tr-progress" id="tr-status"><div class="row between small"><span class="tr-ptext">Starting…</span><span class="tr-eta muted"></span></div><progress value="0" max="1"></progress>
+      <div class="small muted tr-libnote" hidden></div></div>
     ${sec('tr-overview', 'Size and growth')}${sec('tr-tech', 'Techniques over time')}${sec('tr-topics', 'Topics over time')}
     ${sec('tr-geo', 'Countries')}${sec('tr-who', 'Leading institutions and authors (last 5 years)')}${sec('tr-venues', 'Where it is published')}${sec('tr-land', 'Landmark papers')}`;
   const box = (id) => out.querySelector(`#${id}`);
@@ -174,11 +175,20 @@ async function run(root, d) {
   };
   const section = (id, fn) => { const go = () => fn().catch((err) => failBox(id, err, go)); go(); };
 
-  // library papers in this field (optional comparison)
-  let lib = null;
+  // Library papers in this field (optional comparison). Loaded alongside the OpenAlex
+  // counts, not before them, and only the columns needed (not the stored OpenAlex
+  // metadata, which is large); its progress shows under the bar.
+  const libNote = (html) => { const n = out.querySelector('.tr-libnote'); if (n) { n.hidden = !html; n.innerHTML = html || ''; } };
+  let libP = Promise.resolve(null);
   if (d.lib) {
-    const all = await fetchAll('papers', 'id,title,abstract,year,tags,oa_meta').catch(() => []);
-    lib = selectPapers(all, { keywords: d.q, year_from: from, year_to: to });
+    libNote('Loading your library\'s papers for the comparison…');
+    libP = fetchAll('papers', 'id,title,abstract,year,tags,oa_year:oa_meta->year')
+      .then((rows) => {
+        const lib = selectPapers(rows.map((p) => ({ ...p, oa_meta: p.oa_year != null ? { year: +p.oa_year } : null })), { keywords: d.q, year_from: from, year_to: to });
+        libNote(`Your library: ${rows.length.toLocaleString()} papers loaded, ${lib.length} in this field.`);
+        return lib;
+      })
+      .catch((err) => { libNote(`<span class="error">Library comparison skipped: ${esc(err.message || err)}</span>`); return null; });
   }
 
   // ---- overview
@@ -194,10 +204,12 @@ async function run(root, d) {
     box('tr-overview').innerHTML = `<h2>Size and growth</h2>
       <p><b>${total.toLocaleString()}</b> works in ${from}–${to}. As a share of all published literature the field is ${trendPill(t)}
         ${t.ratio ? `(${t.ratio.toFixed(2)}× its share of ${years[0]}–${years[2]})` : ''}.
-        ${lib ? `Your library has <b>${lib.length}</b> papers matching these terms (${pct(lib.length / (total || 1))} of the field).` : ''}</p>
+        <span class="tr-libsent"></span></p>
       ${bars(years, years.map((yy) => fy.get(yy) || 0), 'works per year')}
       ${bars(years, perMillion.map((v) => (v == null ? 0 : Math.round(v))), 'per million works published that year (corrects for the growth of all science)')}
       ${tableView(['Year', 'Works', 'Per million works'], years.map((yy, i) => [yy, fy.get(yy) || 0, perMillion[i] == null ? '' : Math.round(perMillion[i])]))}`;
+    libP.then((lib) => { const sp = box('tr-overview').querySelector('.tr-libsent');
+      if (lib && sp) sp.innerHTML = `Your library has <b>${lib.length}</b> papers matching these terms (${pct(lib.length / (total || 1))} of the field).`; });
   } catch (err) { failBox('tr-overview', err, () => run(root, d)); return; }
 
   // ---- techniques
@@ -207,7 +219,7 @@ async function run(root, d) {
   section('tr-venues', () => venues(box('tr-venues'), scoped('tr-venues'), base));
   section('tr-land', () => landmarks(box('tr-land'), scoped('tr-land'), d.q, from, to));
   section('tr-topics', () => topics(box('tr-topics'), scoped('tr-topics'), base, fieldYears, years));
-  section('tr-tech', () => techniques(box('tr-tech'), scoped('tr-tech'), base, fieldYears, years, lib));
+  section('tr-tech', async () => techniques(box('tr-tech'), scoped('tr-tech'), base, fieldYears, years, await libP));
 }
 
 function bars(years, vals, caption) {
