@@ -77,9 +77,27 @@ export const searchFilter = (q) => `title_and_abstract.search:(${String(q).repla
 // - onProgress({ queued, done, cached, pausedUntil }) after every change, for a progress bar;
 // - answers are cached in this browser for `ttlHours` (counts change slowly), so
 //   reopening a field does not query again.
-export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries = 6, baseDelay = 2000, cache = browserCache(), ttlHours = 72, onProgress = () => {} } = {}) {
+// Raised when OpenAlex asks for a wait longer than maxPause: its allowance for this
+// connection is used up. .until = when it will accept requests again (ms epoch).
+export class QuotaError extends Error {
+  constructor(until) {
+    const t = new Date(until);
+    const mins = Math.max(1, Math.round((until - Date.now()) / 60000));
+    super(`OpenAlex's request allowance for this connection is used up. It will accept requests again at ${t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+      + ` (in ${mins >= 60 ? `${Math.floor(mins / 60)} h ${mins % 60} min` : `${mins} min`}). Results fetched earlier are kept and still shown.`);
+    this.until = until;
+  }
+}
+const BLOCK_KEY = 'oa:blockedUntil';
+const storedBlock = () => { try { return +(globalThis.localStorage?.getItem(BLOCK_KEY) || 0); } catch { return 0; } };
+const storeBlock = (t) => { try { globalThis.localStorage?.setItem(BLOCK_KEY, String(t)); } catch { /* storage blocked */ } };
+
+export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries = 6, baseDelay = 2000, maxPause = 60000, cache = browserCache(), ttlHours = 72, onProgress = () => {} } = {}) {
   let active = 0, pausedUntil = 0, strikes = 0, done = 0, cached = 0;
-  const progress = () => { try { onProgress({ queued: queue.length + active, done, cached, pausedUntil }); } catch { /* display only */ } };
+  // a long block seen earlier (even before a page reload) is respected without asking again
+  let blockedUntil = storedBlock() > Date.now() ? storedBlock() : 0;
+  const failAll = () => { const err = new QuotaError(blockedUntil); while (queue.length) queue.shift().reject(err); progress(); };
+  const progress = () => { try { onProgress({ queued: queue.length + active, done, cached, pausedUntil, blockedUntil }); } catch { /* display only */ } };
   const queue = [];
   const run = () => {
     if (active >= concurrency || !queue.length) return;
@@ -94,10 +112,17 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries
     try {
       const r = await fetchFn(job.url);
       if (r.ok) { strikes = 0; const j = await r.json(); cache.set(job.url, j, ttlHours); done++; job.resolve(j); return; }
+      const ra = +(r.headers?.get?.('Retry-After') || 0);
+      if (r.status === 429 && ra * 1000 > maxPause) {          // allowance used up: stop instead of waiting hours
+        blockedUntil = Date.now() + ra * 1000;
+        storeBlock(blockedUntil);
+        queue.unshift(job);
+        failAll();
+        return;
+      }
       if ((r.status === 429 || r.status >= 500) && ++job.n < tries) {
-        const ra = +(r.headers?.get?.('Retry-After') || 0);
         strikes++;
-        pausedUntil = Math.max(pausedUntil, Date.now() + (ra ? ra * 1000 : baseDelay * 2 ** Math.min(strikes - 1, 4)));
+        pausedUntil = Math.max(pausedUntil, Date.now() + Math.min(maxPause, ra ? ra * 1000 : baseDelay * 2 ** Math.min(strikes - 1, 4)));
         queue.unshift(job);                 // retry it first once the pause is over
         progress();
         return;
@@ -111,6 +136,7 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries
   const get = (url) => {
     const hit = cache.get(url);
     if (hit) { cached++; return Promise.resolve(hit); }
+    if (blockedUntil > Date.now()) return Promise.reject(new QuotaError(blockedUntil));
     return new Promise((resolve, reject) => { queue.push({ url, resolve, reject, n: 0 }); progress(); run(); });
   };
   const groupBy = async (filter, key, perPage = 200) => {
@@ -125,7 +151,7 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries
     return { count: j.meta?.count ?? 0, results: j.results || [] };
   };
   const top = async (filter, n = 3) => (await get(`${OA}?filter=${encodeURIComponent(filter)}&sort=cited_by_count:desc&per-page=${n}&select=id,doi,display_name,publication_year,cited_by_count,authorships,primary_location`)).results || [];
-  return { get, groupBy, years, count, top, works };
+  return { get, groupBy, years, count, top, works, blockedUntil: () => (blockedUntil > Date.now() ? blockedUntil : 0) };
 }
 
 // ---------------------------------------------------------------- pure metrics

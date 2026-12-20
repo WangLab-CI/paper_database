@@ -3,7 +3,7 @@
 import { sb, check, fetchAll } from '../db.js';
 import { esc, fail } from '../util.js';
 import { heatmap, tableView } from './insights.js';
-import { TECH_QUERIES, trendFilter, searchFilter, makeClient, shares, trend, yearRange, platformsOf } from '../fieldtrends.js';
+import { QuotaError, TECH_QUERIES, trendFilter, searchFilter, makeClient, shares, trend, yearRange, platformsOf } from '../fieldtrends.js';
 import { findTechnologies, selectPapers } from '../analysis.js';
 import { shortOa } from '../links.js';
 import { addPaperDialog, addedLink } from './addbylink.js';
@@ -122,9 +122,16 @@ async function run(root, d) {
   const drawProgress = () => {
     const el = out.querySelector('#tr-status');
     if (!el || !el.isConnected) { clearInterval(timer); timer = null; return; }
-    const { queued, done, cached, pausedUntil } = last;
+    const { queued, done, cached, pausedUntil, blockedUntil } = last;
     const total = done + queued;
     const bar = el.querySelector('progress');
+    if (blockedUntil > Date.now()) {          // OpenAlex said to come back much later: say so plainly, no countdown
+      clearInterval(timer); timer = null;
+      el.hidden = false;
+      el.querySelector('.tr-ptext').innerHTML = `<span class="error">${esc(new QuotaError(blockedUntil).message)}</span>`;
+      el.querySelector('.tr-eta').textContent = '';
+      return;
+    }
     if (!queued) {
       clearInterval(timer); timer = null;
       el.querySelector('.tr-ptext').textContent = `Done: ${done} OpenAlex requests${cached ? `, ${cached} answers from this browser's cache` : ''}, in ${Math.round((Date.now() - t0) / 1000)} s.`;
@@ -144,13 +151,13 @@ async function run(root, d) {
   };
   const oa = makeClient({ pace: globalThis.__OA_PACE_MS ?? 500, onProgress: (p) => {
     last = p;
-    if (!timer && p.queued) timer = setInterval(drawProgress, 1000);
+    if (!timer && p.queued && !p.blockedUntil) timer = setInterval(drawProgress, 1000);
     drawProgress();
   } });
   // per-section counter in each section's loading line
   const scoped = (id) => {
     const c = { req: 0, done: 0 };
-    const tick = () => { const l = out.querySelector(`#${id} .loading`); if (l) l.textContent = `Counting… ${c.done} of ${c.req} requests for this section done${c.done < c.req ? ' (queued behind the others)' : ''}`; };
+    const tick = () => { const l = out.querySelector(`#${id} .loading`); if (l) l.textContent = `Counting… ${c.done} of ${c.req} requests for this section done`; };
     const wrap = (fn) => async (...a) => { c.req++; tick(); try { return await fn(...a); } finally { c.done++; tick(); } };
     return { ...oa, groupBy: wrap(oa.groupBy), years: wrap(oa.years), count: wrap(oa.count), top: wrap(oa.top) };
   };
@@ -162,6 +169,7 @@ async function run(root, d) {
     ${sec('tr-geo', 'Countries')}${sec('tr-who', 'Leading institutions and authors (last 5 years)')}${sec('tr-venues', 'Where it is published')}${sec('tr-land', 'Landmark papers')}`;
   const box = (id) => out.querySelector(`#${id}`);
   wirePapers(out, oa);
+  if (oa.blockedUntil()) { last = { ...last, blockedUntil: oa.blockedUntil() }; drawProgress(); }   // still blocked from an earlier run
   // A failed section keeps its heading, says why, and offers Retry (answers already fetched are cached).
   const failBox = (id, err, retry) => {
     const el = box(id);
@@ -210,7 +218,15 @@ async function run(root, d) {
       ${tableView(['Year', 'Works', 'Per million works'], years.map((yy, i) => [yy, fy.get(yy) || 0, perMillion[i] == null ? '' : Math.round(perMillion[i])]))}`;
     libP.then((lib) => { const sp = box('tr-overview').querySelector('.tr-libsent');
       if (lib && sp) sp.innerHTML = `Your library has <b>${lib.length}</b> papers matching these terms (${pct(lib.length / (total || 1))} of the field).`; });
-  } catch (err) { failBox('tr-overview', err, () => run(root, d)); return; }
+  } catch (err) {
+    failBox('tr-overview', err, () => run(root, d));
+    // the other sections are scaled by the field's yearly counts, so they cannot start without them
+    for (const id of ['tr-tech', 'tr-topics', 'tr-geo', 'tr-who', 'tr-venues', 'tr-land']) {
+      const l = box(id)?.querySelector('.loading');
+      if (l) l.outerHTML = '<p class="muted small">Not started: this needs the field\'s yearly counts from “Size and growth” above.</p>';
+    }
+    return;
+  }
 
   // ---- techniques
   // queued smallest first so most of the page fills in while the ~45 technique counts run

@@ -63,8 +63,10 @@ const OAW = {
 const oaMeta = (id, title) => ({ id: `https://openalex.org/${id}`, doi: `https://doi.org/10.5555/${id.toLowerCase()}`, display_name: title, publication_year: 2015,
   cited_by_count: 1234, primary_location: { source: { display_name: 'Nature Methods' } }, authorships: [oaAuth('A9', 'Dee Founder', 'EMBL', 'DE')] });
 let oaLimited = 0;   // > 0: answer that many RNAi technique queries with 429 Too Many Requests
+let oaExhausted = false;   // true: every request gets 429 with Retry-After of ~4.7 hours (allowance used up)
 await page.route('https://api.openalex.org/**', (route) => {
   const u = decodeURIComponent(route.request().url());
+  if (oaExhausted) return route.fulfill({ status: 429, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Expose-Headers': 'Retry-After', 'Retry-After': '16876' }, body: '' });
   if (oaLimited > 0 && u.includes('"RNAi"')) { oaLimited--; return route.fulfill({ status: 429, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' }); }
   let body;
   if (u.includes('abstract_inverted_index')) {   // literature baseline sample
@@ -751,7 +753,24 @@ try {
   await page.waitForSelector('#tr-tech tr.tech-row:has-text("RNAi / shRNA")', { timeout: 40000 });
   if (oaLimited !== 0) throw new Error('rate-limited request was not retried');
   if (await page.locator('#tr-tech .error').count()) throw new Error('rate limit surfaced as an error');
-  ok('trends: OpenAlex 429 handled by pausing and retrying');
+  // allowance used up (Retry-After of hours): stop at once, say when, and do not ask again after a reload
+  oaExhausted = true;
+  await page.fill('#tf [name=to]', '2023');
+  await page.click('#tf button.primary');
+  await page.waitForSelector('#tr-status .tr-ptext:has-text("allowance for this connection is used up")', { timeout: 10000 });
+  await page.waitForSelector('#tr-overview .error:has-text("in 4 h")');
+  await shot('trends-quota');
+  oaExhausted = false;                                                      // OpenAlex would answer now, but the page must not ask
+  const asked = { n: 0 };
+  const count = (req) => { if (req.url().includes('api.openalex.org')) asked.n++; };
+  page.on('request', count);
+  await go('#/');
+  await go('#/trends?q=spatial%2C+niche&from=2012&to=2022&lib=1');              // a fresh run (new page state) remembers the block
+  await page.waitForSelector('#tr-status .tr-ptext:has-text("allowance for this connection is used up")', { timeout: 10000 });
+  page.off('request', count);
+  if (asked.n) throw new Error(`${asked.n} OpenAlex requests sent while blocked`);
+  await page.evaluate(() => localStorage.removeItem('oa:blockedUntil'));
+  ok('trends: OpenAlex 429 handled by pausing and retrying; a long block stops at once and is remembered');
 
   // ---- Insights
   await go('#/insights?tab=trends&level=topic');

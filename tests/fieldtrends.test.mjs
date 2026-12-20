@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TECH_QUERIES, trendFilter, searchFilter, makeClient, shares, trend, yearRange, platformsOf } from '../site/js/fieldtrends.js';
+import { QuotaError, TECH_QUERIES, trendFilter, searchFilter, makeClient, shares, trend, yearRange, platformsOf } from '../site/js/fieldtrends.js';
 import { TECH_LEXICON } from '../site/js/analysis.js';
 
 test('every technique class has a literature query', () => {
@@ -66,4 +66,25 @@ test('client: cached answers are not fetched again', async () => {
   const c = makeClient({ fetchFn, pace: 0, cache });
   await c.count('x'); await c.count('x');
   assert.equal(calls, 1);
+});
+
+test('client: a Retry-After of hours stops at once with the resume time, and sends nothing more', async () => {
+  let calls = 0;
+  const fetchFn = async () => { calls++; return { ok: false, status: 429, headers: { get: (h) => (h === 'Retry-After' ? '16876' : null) } }; };
+  const c = makeClient({ fetchFn, pace: 0, cache: noCache() });
+  const t0 = Date.now();
+  const all = await Promise.allSettled([c.count('a'), c.count('b'), c.count('c')]);
+  assert.ok(Date.now() - t0 < 1000, 'did not wait');
+  assert.ok(all.every((r) => r.status === 'rejected' && r.reason instanceof QuotaError));
+  assert.match(all[0].reason.message, /allowance for this connection is used up.*in 4 h 4\d min/);
+  await assert.rejects(c.count('d'), QuotaError);
+  assert.equal(calls, 1);
+  assert.ok(c.blockedUntil() > Date.now());
+});
+
+test('client: short waits are capped at a minute', async () => {
+  let calls = 0;
+  const fetchFn = async () => (++calls === 1 ? { ok: false, status: 429, headers: { get: (h) => (h === 'Retry-After' ? '1' : null) } } : { ok: true, json: async () => ({ meta: { count: 5 } }) });
+  const c = makeClient({ fetchFn, pace: 0, cache: noCache() });
+  assert.equal(await c.count('x'), 5);
 });
