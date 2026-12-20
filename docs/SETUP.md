@@ -146,6 +146,14 @@ It writes to Supabase with the project's **secret** key. That key bypasses Row L
 
 Without the secret, the job skips itself with a warning. Literature tracking still works from the portal's **Check now** button. Some vendor sites block automated requests; the product page then shows the error, and literature tracking is unaffected.
 
+## Saved literature counts and background trend analyses
+
+The Trends page saves every OpenAlex answer in the table `oa_cache`, shared by the lab, so the same question is never sent twice. Year-by-year counts are fetched as "all years up to two years ago" (kept 180 days) plus "last year onwards" (kept 7 days), so changing the year range or a new year only re-fetches the recent part.
+
+**Run in background** on the Trends page queues an analysis in `trend_jobs`. The GitHub workflow **Trend analyses** (`.github/workflows/trend-jobs.yml`, every 15 minutes) runs queued analyses with `scripts/trend-jobs.mjs`, which makes the same requests the page would (including platform breakdowns) and saves them. The tab can be closed; open the analysis from the "Background analyses" list when it says *ready*. If OpenAlex asks to wait (allowance used up), the job is marked *waiting* and continues automatically after that time.
+
+Needs: the latest `supabase/schema.sql` run once, and the repository secret `SUPABASE_SERVICE_KEY` (the Supabase **Secret** key, `sb_secret_…`) in this repository: Settings → Secrets and variables → Actions → New repository secret. The same secret also enables Technology tracking.
+
 ## Optional: page reader for article links (`resolve-url`)
 
 Most article links are resolved in the browser. Links without a DOI in the URL (e.g. Oxford Academic, some society journals) need the publisher's page to be read, and browsers block that. Deploy the small Edge Function in `supabase/functions/resolve-url/index.ts` to handle them:

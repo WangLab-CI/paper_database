@@ -418,6 +418,36 @@ create unique index if not exists glossary_term_uq on public.glossary
 drop trigger if exists glossary_touch on public.glossary;
 create trigger glossary_touch before update on public.glossary for each row execute function public.touch_updated_at();
 
+-- Saved OpenAlex answers, shared by the lab (Trends page and its background job), so the
+-- same question is never asked twice. key = SHA-256 of the request URL. Counts for past
+-- years are kept 180 days; anything including last year or this year 7 days.
+create table if not exists public.oa_cache (
+  key         text primary key,
+  url         text not null,
+  body        jsonb not null,
+  fetched_at  timestamptz not null default now(),
+  expires_at  timestamptz not null
+);
+create index if not exists oa_cache_expires_idx on public.oa_cache (expires_at);
+
+-- Trend analyses to run in the background (GitHub job "Trend analyses", every ~15 min).
+create table if not exists public.trend_jobs (
+  id            uuid primary key default gen_random_uuid(),
+  q             text not null,
+  year_from     int not null,
+  year_to       int not null,
+  status        text not null default 'queued' check (status in ('queued','running','waiting','done','failed')),
+  done          int not null default 0,
+  total         int not null default 0,
+  message       text,
+  not_before    timestamptz,                 -- 'waiting': OpenAlex asked to come back after this
+  requested_by  uuid references public.profiles(id) on delete set null default auth.uid(),
+  requested_at  timestamptz not null default now(),
+  started_at    timestamptz,
+  finished_at   timestamptz
+);
+create index if not exists trend_jobs_status_idx on public.trend_jobs (status, requested_at);
+
 -- Tag clean-up decisions, so rejected suggestions are not offered again:
 --   kind 'keep'     : value = a tag not to suggest for removal
 --   kind 'separate' : value = two tags (sorted, joined by ' | ') not to suggest merging
@@ -476,6 +506,8 @@ alter table public.digests          enable row level security;
 alter table public.digest_items     enable row level security;
 alter table public.glossary         enable row level security;
 alter table public.tag_decisions    enable row level security;
+alter table public.oa_cache         enable row level security;
+alter table public.trend_jobs       enable row level security;
 
 -- Nothing is readable by anonymous visitors.
 revoke all on all tables in schema public from anon;
@@ -489,7 +521,7 @@ begin
              and tablename in ('allowlist','profiles','papers','paper_notes','projects',
                                'project_versions','project_papers','project_updates','paper_links',
                                'products','product_projects','product_events','fields','field_items',
-                               'digests','digest_items','glossary','tag_decisions') loop
+                               'digests','digest_items','glossary','tag_decisions','oa_cache','trend_jobs') loop
     execute format('drop policy %I on public.%I', p.policyname, p.tablename);
   end loop;
 end $$;
@@ -558,6 +590,19 @@ create policy glossary_insert on public.glossary for insert to authenticated wit
 create policy glossary_update on public.glossary for update to authenticated using (public.is_member()) with check (public.is_member());
 create policy glossary_delete on public.glossary for delete to authenticated
   using (public.is_admin() or (public.is_member() and created_by = auth.uid()));
+
+-- saved OpenAlex answers: any member's page reads and adds to them (public data); admins clear them
+create policy oacache_read   on public.oa_cache for select to authenticated using (public.is_member());
+create policy oacache_insert on public.oa_cache for insert to authenticated with check (public.is_member());
+create policy oacache_update on public.oa_cache for update to authenticated using (public.is_member()) with check (public.is_member());
+create policy oacache_delete on public.oa_cache for delete to authenticated using (public.is_admin());
+
+-- background trend analyses: members queue them (as themselves) and see all; the job (secret key) runs them
+create policy tjobs_read   on public.trend_jobs for select to authenticated using (public.is_member());
+create policy tjobs_insert on public.trend_jobs for insert to authenticated
+  with check (public.is_member() and requested_by = auth.uid() and status = 'queued');
+create policy tjobs_delete on public.trend_jobs for delete to authenticated
+  using (public.is_admin() or (public.is_member() and requested_by = auth.uid()));
 
 -- tag clean-up decisions: the lab reads them; admins (who run the clean-up) write them
 create policy tagdec_read   on public.tag_decisions for select to authenticated using (public.is_member());

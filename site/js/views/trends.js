@@ -1,9 +1,10 @@
 // Field trends from all indexed literature (OpenAlex counts). The library is only an
 // optional comparison line, so these results are free of the library's selection bias.
 import { sb, check, fetchAll } from '../db.js';
-import { esc, fail } from '../util.js';
+import { esc, fail, toast, fmtDate } from '../util.js';
 import { heatmap, tableView } from './insights.js';
-import { QuotaError, TECH_QUERIES, trendFilter, searchFilter, makeClient, shares, trend, yearRange, platformsOf } from '../fieldtrends.js';
+import { QuotaError, TECH_QUERIES, trendFilter, searchFilter, makeClient, shares, trend, yearRange, platformsOf,
+  overviewData, techniquesData, platformsData, topicsData, geoData, whoData, venuesData, landmarksData } from '../fieldtrends.js';
 import { findTechnologies, selectPapers } from '../analysis.js';
 import { shortOa } from '../links.js';
 import { addPaperDialog, addedLink } from './addbylink.js';
@@ -95,7 +96,9 @@ export async function trendsView(root, { params }) {
       <label>To<input name="to" type="number" value="${params.to || y}" style="width:90px"></label>
       <label class="row"><input type="checkbox" name="lib" ${params.lib === '0' ? '' : 'checked'}> Also show my library's papers in this field</label>
       <button class="primary">Analyse the literature</button>
+      <button type="button" class="ghost" id="tf-bg" title="Fetch everything on the lab's server side; you can close the tab">Run in background</button>
     </form>
+    <section class="card tr-jobs" id="tr-jobs" hidden></section>
     <div id="tr-out"></div>
     <div id="viz-tip" class="viz-tip" hidden></div>`;
   const form = root.querySelector('#tf');
@@ -106,8 +109,58 @@ export async function trendsView(root, { params }) {
     const qs = new URLSearchParams({ q: d.q, from: d.from, to: d.to, lib: d.lib ? '1' : '0', ...(d.field ? { field: d.field } : {}) });
     if (location.hash === `#/trends?${qs}`) run(root, d); else location.hash = `#/trends?${qs}`;
   };
+  form.querySelector('#tf-bg').onclick = async () => {
+    const d = Object.fromEntries(new FormData(form));
+    if (!d.q.trim()) { form.q.focus(); return; }
+    try {
+      check(await sb.from('trend_jobs').insert({ q: d.q.trim(), year_from: +d.from, year_to: +d.to }));
+      toast('Queued. The lab server picks it up within about 15 minutes; you can close this tab.', 'ok', 7000);
+      jobsList(root);
+    } catch (err) { fail(err, /trend_jobs/.test(err.message) ? 'Run in background (re-run the latest supabase/schema.sql first)' : 'Run in background'); }
+  };
+  jobsList(root);
   if (params.q) run(root, { q: params.q, from: params.from || y - 14, to: params.to || y, lib: params.lib !== '0', field: params.field });
 }
+
+// Background analyses: queued here, run by the GitHub job "Trend analyses" (scripts/trend-jobs.mjs),
+// which saves every OpenAlex answer to the lab's shared store. Opening a finished one is then instant.
+async function jobsList(root) {
+  const el = root.querySelector('#tr-jobs');
+  const { data, error } = await sb.from('trend_jobs').select('*').order('requested_at', { ascending: false }).limit(10);
+  if (error || !data?.length) { el.hidden = true; return; }
+  const label = { queued: 'queued', running: 'running', done: 'ready', failed: 'failed', waiting: 'waiting for OpenAlex' };
+  el.hidden = false;
+  el.innerHTML = `<h3>Background analyses</h3>
+    <p class="muted small">Run on the lab's server by a GitHub job about every 15 minutes, so they continue after you close the tab. Results are saved for the whole lab.</p>
+    <table class="tbl small"><thead><tr><th>Field terms</th><th>Years</th><th>Status</th><th>Requested</th><th></th></tr></thead><tbody>
+    ${data.map((j) => `<tr><td>${esc(j.q)}</td><td>${j.year_from}–${j.year_to}</td>
+      <td><span class="pill ${j.status === 'done' ? 'new' : j.status === 'failed' ? 'rep' : ''}">${label[j.status] || esc(j.status)}</span>
+        ${j.total ? `<span class="muted">${j.done || 0}/${j.total}</span>` : ''} ${j.message ? `<div class="muted">${esc(j.message)}</div>` : ''}</td>
+      <td>${fmtDate(j.requested_at)}</td>
+      <td>${j.status === 'done' ? `<a class="button small" href="#/trends?${new URLSearchParams({ q: j.q, from: j.year_from, to: j.year_to, lib: '1' })}">Open</a>` : ''}
+        <button type="button" class="ghost small" data-deljob="${j.id}" title="Remove from the list">✕</button></td></tr>`).join('')}</tbody></table>`;
+  el.querySelectorAll('[data-deljob]').forEach((b) => (b.onclick = async () => {
+    try { check(await sb.from('trend_jobs').delete().eq('id', b.dataset.deljob)); jobsList(root); } catch (err) { fail(err, 'Remove'); }
+  }));
+  if (data.some((j) => j.status === 'queued' || j.status === 'running' || j.status === 'waiting')) {
+    clearTimeout(el._t); el._t = setTimeout(() => { if (el.isConnected) jobsList(root); }, 30000);
+  }
+}
+
+// The lab's shared store of OpenAlex answers (table oa_cache). Missing table (schema.sql
+// not re-run) or any error: the page simply fetches from OpenAlex as before.
+const sharedStore = { error: null };
+const remoteStore = {
+  async getMany(keys) {
+    const { data, error } = await sb.from('oa_cache').select('key,body,expires_at').in('key', keys);
+    if (error) { sharedStore.error = error.message; throw error; }
+    return new Map(data.map((r) => [r.key, r]));
+  },
+  async putMany(rows) {
+    const { error } = await sb.from('oa_cache').upsert(rows, { onConflict: 'key' });
+    if (error) { sharedStore.error = error.message; throw error; }
+  },
+};
 
 async function run(root, d) {
   const out = root.querySelector('#tr-out');
@@ -122,7 +175,7 @@ async function run(root, d) {
   const drawProgress = () => {
     const el = out.querySelector('#tr-status');
     if (!el || !el.isConnected) { clearInterval(timer); timer = null; return; }
-    const { queued, done, cached, pausedUntil, blockedUntil } = last;
+    const { queued, done, cached, saved = 0, looking = 0, pausedUntil, blockedUntil } = last;
     const total = done + queued;
     const bar = el.querySelector('progress');
     if (blockedUntil > Date.now()) {          // OpenAlex said to come back much later: say so plainly, no countdown
@@ -132,9 +185,15 @@ async function run(root, d) {
       el.querySelector('.tr-eta').textContent = '';
       return;
     }
+    if (!queued && looking) {
+      el.hidden = false;
+      el.querySelector('.tr-ptext').textContent = `Checking the lab's saved results for ${looking} answers…`;
+      return;
+    }
     if (!queued) {
       clearInterval(timer); timer = null;
-      el.querySelector('.tr-ptext').textContent = `Done: ${done} OpenAlex requests${cached ? `, ${cached} answers from this browser's cache` : ''}, in ${Math.round((Date.now() - t0) / 1000)} s.`;
+      el.querySelector('.tr-ptext').textContent = `Done in ${Math.round((Date.now() - t0) / 1000)} s: ${saved} answers from the lab's saved results, ${cached} from this browser, ${done} new from OpenAlex (now saved for the lab).`
+        + (sharedStore.error ? ` Saved results are not available (${sharedStore.error}); re-run the latest supabase/schema.sql.` : '');
       el.querySelector('.tr-eta').textContent = '';
       bar.max = 1; bar.value = 1;
       setTimeout(() => { if (!last.queued && !out.querySelector('.tr-libnote')?.textContent.includes('Loading')) el.hidden = true; }, 5000);
@@ -146,10 +205,10 @@ async function run(root, d) {
     const wait = Math.max(0, pausedUntil - Date.now());
     el.querySelector('.tr-ptext').textContent = wait
       ? `OpenAlex asked the page to slow down: waiting ${Math.ceil(wait / 1000)} s, then continuing (${done} of ${total} requests done).`
-      : `Fetching from OpenAlex, one request every 0.5 s: ${done} of ${total} requests done.`;
+      : `Fetching from OpenAlex, one request every 0.5 s: ${done} of ${total} requests done${saved ? ` (${saved} more answers came from the lab's saved results)` : ''}.`;
     el.querySelector('.tr-eta').textContent = `about ${Math.max(1, Math.round((queued * perReq + wait) / 1000))} s left`;
   };
-  const oa = makeClient({ pace: globalThis.__OA_PACE_MS ?? 500, onProgress: (p) => {
+  const oa = makeClient({ pace: globalThis.__OA_PACE_MS ?? 500, remote: remoteStore, onProgress: (p) => {
     last = p;
     if (!timer && p.queued && !p.blockedUntil) timer = setInterval(drawProgress, 1000);
     drawProgress();
@@ -159,7 +218,7 @@ async function run(root, d) {
     const c = { req: 0, done: 0 };
     const tick = () => { const l = out.querySelector(`#${id} .loading`); if (l) l.textContent = `Counting… ${c.done} of ${c.req} requests for this section done`; };
     const wrap = (fn) => async (...a) => { c.req++; tick(); try { return await fn(...a); } finally { c.done++; tick(); } };
-    return { ...oa, groupBy: wrap(oa.groupBy), years: wrap(oa.years), count: wrap(oa.count), top: wrap(oa.top) };
+    return { ...oa, groupBy: wrap(oa.groupBy), years: wrap(oa.years), yearsAll: wrap(oa.yearsAll), count: wrap(oa.count), top: wrap(oa.top) };
   };
   const sec = (id, title) => `<section class="card" id="${id}"><h2>${title}</h2><div class="loading">Counting…</div></section>`;
   out.innerHTML = `<p class="small muted">OpenAlex filter: <code>${esc(base)}</code></p>
@@ -202,9 +261,7 @@ async function run(root, d) {
   // ---- overview
   let fieldYears;
   try {
-    const allYearsFilter = `from_publication_date:${from}-01-01,to_publication_date:${to}-12-31,type:article|review|preprint`;
-    const so = scoped('tr-overview');
-    const [fy, ay] = await Promise.all([so.years(base), so.years(allYearsFilter)]);
+    const { fy, ay } = await overviewData(scoped('tr-overview'), d.q);
     fieldYears = fy;
     const total = years.reduce((s, yy) => s + (fy.get(yy) || 0), 0);
     const perMillion = years.map((yy) => (ay.get(yy) ? ((fy.get(yy) || 0) / ay.get(yy)) * 1e6 : null));
@@ -232,10 +289,10 @@ async function run(root, d) {
   // queued smallest first so most of the page fills in while the ~45 technique counts run
   section('tr-geo', () => geography(box('tr-geo'), scoped('tr-geo'), d.q, from, to));
   section('tr-who', () => who(box('tr-who'), scoped('tr-who'), d.q, to));
-  section('tr-venues', () => venues(box('tr-venues'), scoped('tr-venues'), base));
+  section('tr-venues', () => venues(box('tr-venues'), scoped('tr-venues'), d.q, from, to));
   section('tr-land', () => landmarks(box('tr-land'), scoped('tr-land'), d.q, from, to));
-  section('tr-topics', () => topics(box('tr-topics'), scoped('tr-topics'), base, fieldYears, years));
-  section('tr-tech', async () => techniques(box('tr-tech'), scoped('tr-tech'), base, fieldYears, years, await libP));
+  section('tr-topics', () => topics(box('tr-topics'), scoped('tr-topics'), d.q, from, to, base, fieldYears, years));
+  section('tr-tech', async () => techniques(box('tr-tech'), scoped('tr-tech'), d.q, base, fieldYears, years, await libP));
 }
 
 function bars(years, vals, caption) {
@@ -252,14 +309,12 @@ const strip = (sh, years) => {
     return `<rect class="hm-cell s${s}" x="${i * 9}" y="0" width="8" height="12"><title>${years[i]}: ${pct(v)} of the field</title></rect>`; }).join('')}</svg>`;
 };
 
-async function techniques(el, oa, base, fieldYears, years, lib) {
-  const names = Object.keys(TECH_QUERIES);
-  const rows = await Promise.all(names.map(async (name) => {
-    const ys = await oa.years(`${base},${searchFilter(TECH_QUERIES[name])}`);
+async function techniques(el, oa, q, base, fieldYears, years, lib) {
+  const rows = (await techniquesData(oa, q)).map(({ name, ys }) => {
     const total = years.reduce((s, y) => s + (ys.get(y) || 0), 0);
     const sh = shares(ys, fieldYears, years);
     return { name, total, sh, t: trend(sh, years) };
-  }));
+  });
   const fieldTotal = years.reduce((s, y) => s + (fieldYears.get(y) || 0), 0);
   const libT = lib ? new Map(findTechnologies(lib).map((t) => [t.name, t.n / (lib.length || 1)])) : null;
   const used = rows.filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
@@ -288,15 +343,13 @@ async function techniques(el, oa, base, fieldYears, years, lib) {
     const pout = det.querySelector('.plat-out');
     if (det.hidden || pout.dataset.done) return;
     pout.dataset.done = '1';
-    const pls = platformsOf(tr.dataset.name);
-    if (!pls.length) { pout.innerHTML = '<p class="muted small">No platforms catalogued for this technique.</p>'; return; }
+    if (!platformsOf(tr.dataset.name).length) { pout.innerHTML = '<p class="muted small">No platforms catalogued for this technique.</p>'; return; }
     pout.innerHTML = '<p class="loading">Counting platforms…</p>';
     try {
-      const prow = await Promise.all(pls.map(async (p) => {
-        const ys = await oa.years(`${base},${searchFilter(p.q)}`);
-        const sh = shares(ys, fieldYears, years);
-        return { ...p, total: years.reduce((s, y) => s + (ys.get(y) || 0), 0), sh, t: trend(sh, years) };
-      }));
+      const prow = (await platformsData(oa, q, tr.dataset.name)).map((p) => {
+        const sh = shares(p.ys, fieldYears, years);
+        return { ...p, total: years.reduce((s, y) => s + (p.ys.get(y) || 0), 0), sh, t: trend(sh, years) };
+      });
       const all = prow.reduce((s, p) => s + p.total, 0);
       pout.innerHTML = `<table class="tbl"><thead><tr><th>Platform</th><th>Works</th><th>Share of platform mentions</th><th>Over time</th><th>Trend</th></tr></thead><tbody>
         ${prow.sort((a, b) => b.total - a.total).map((p) => `<tr><td>${esc(p.name)} <span class="muted small">${esc(p.vendor)}</span> ${p.total ? papersBtn(`${base},${searchFilter(p.q)}`, p.name) : ''}</td><td>${p.total.toLocaleString()}</td>
@@ -305,13 +358,11 @@ async function techniques(el, oa, base, fieldYears, years, lib) {
   }));
 }
 
-async function topics(el, oa, base, fieldYears, years) {
-  const top = (await oa.groupBy(base, 'primary_topic.id', 25)).filter((g) => g.name).slice(0, 15);
-  const rows = await Promise.all(top.map(async (g) => {
-    const ys = await oa.years(`${base},primary_topic.id:${shortOa(g.key)}`);
-    const sh = shares(ys, fieldYears, years);
-    return { label: g.name, key: shortOa(g.key), total: g.count, sh, t: trend(sh, years) };
-  }));
+async function topics(el, oa, q, from, to, base, fieldYears, years) {
+  const rows = (await topicsData(oa, q, from, to)).map((g) => {
+    const sh = shares(g.ys, fieldYears, years);
+    return { label: g.name, key: g.id, total: g.count, sh, t: trend(sh, years) };
+  });
   const hm = heatmap({
     rows, cols: years.map((y) => ({ label: String(y) })), values: rows.map((r) => r.sh.map((v) => v || 0)),
     rowLabel: (r) => `${r.label} ${r.t.label === 'rising' || r.t.label === 'new' ? '▲' : r.t.label === 'declining' ? '▼' : ''}`,
@@ -328,13 +379,7 @@ async function topics(el, oa, base, fieldYears, years) {
 // Countries: growth judged on absolute output (works per period), not share.
 // Periods are complete calendar years only, so a part-year does not read as decline.
 async function geography(el, oa, q, from, to) {
-  const lastFull = Math.min(to, new Date().getFullYear() - 1);
-  const span = Math.max(1, Math.min(5, Math.floor((lastFull - from + 1) / 2)));
-  const e0 = from, e1 = from + span - 1, l0 = lastFull - span + 1, l1 = lastFull;
-  const recent = yearRange(Math.max(from, to - 4), to);
-  const queries = [trendFilter({ keywords: q, from, to }), trendFilter({ keywords: q, from: e0, to: e1 }), trendFilter({ keywords: q, from: l0, to: l1 }),
-    ...recent.map((y) => trendFilter({ keywords: q, from: y, to: y }))];
-  const [all, e, l, ...perYear] = await Promise.all(queries.map((f) => oa.groupBy(f, 'authorships.countries', 50)));
+  const { lastFull, e0, e1, l0, l1, recent, all, e, l, perYear } = await geoData(oa, q, from, to);
   const M = (g) => new Map(g.map((x) => [x.key, x.count]));
   const E = M(e), L = M(l), Y = perYear.map(M);
   const tot = (g) => g.reduce((s, x) => s + x.count, 0);
@@ -362,16 +407,15 @@ async function geography(el, oa, q, from, to) {
 }
 
 async function who(el, oa, q, to) {
-  const f = trendFilter({ keywords: q, from: to - 4, to });
-  const [inst, au] = await Promise.all([oa.groupBy(f, 'authorships.institutions.id', 25), oa.groupBy(f, 'authorships.author.id', 25)]);
+  const { f, inst, au } = await whoData(oa, q, to);
   el.innerHTML = `<h2>Leading institutions and authors (${to - 4}–${to})</h2>
     <p class="muted small">By number of works in the field (any author position). Counts measure output, not influence; OpenAlex author disambiguation is imperfect.</p>
     <div class="grid-2"><table class="tbl"><thead><tr><th>Institution</th><th>Works</th></tr></thead><tbody>${inst.filter((g) => g.name).slice(0, 20).map((g) => `<tr><td>${esc(g.name)} ${papersBtn(`${f},authorships.institutions.id:${shortOa(g.key)}`, `${g.name}, ${to - 4}–${to}`)}</td><td>${g.count}</td></tr>`).join('')}</tbody></table>
     <table class="tbl"><thead><tr><th>Author</th><th>Works</th></tr></thead><tbody>${au.filter((g) => g.name).slice(0, 20).map((g) => `<tr><td><a target="_blank" rel="noopener" href="https://openalex.org/${esc(shortOa(g.key))}">${esc(g.name)}</a> ${papersBtn(`${f},authorships.author.id:${shortOa(g.key)}`, `${g.name}, ${to - 4}–${to}`)}</td><td>${g.count}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
-async function venues(el, oa, base) {
-  const [src, type] = await Promise.all([oa.groupBy(base, 'primary_location.source.id', 20), oa.groupBy(base, 'type', 10)]);
+async function venues(el, oa, q, from, to) {
+  const { base, src, type } = await venuesData(oa, q, from, to);
   const tot = type.reduce((s, x) => s + x.count, 0);
   el.innerHTML = `<h2>Where it is published</h2>
     <p class="small">${type.map((t) => `${esc(t.name || t.key)}: <b>${pct(t.count / (tot || 1))}</b> ${papersBtn(`${base},type:${String(t.key).split('/').pop()}`, t.name || t.key)}`).join(' · ')}</p>
@@ -379,9 +423,7 @@ async function venues(el, oa, base) {
 }
 
 async function landmarks(el, oa, q, from, to) {
-  const bins = [];
-  for (let a = from; a <= to; a += 5) bins.push([a, Math.min(a + 4, to)]);
-  const res = await Promise.all(bins.map(([a, b]) => oa.top(trendFilter({ keywords: q, from: a, to: b }), 3)));
+  const { bins, res } = await landmarksData(oa, q, from, to);
   el.innerHTML = `<h2>Landmark papers</h2>
     <p class="muted small">The three most-cited works in the field in each period. Older papers have had longer to collect citations, so compare within a period.</p>
     ${bins.map(([a, b], i) => `<h3>${a}–${b}</h3><ul class="list small">${res[i].map((w, k) => `<li class="row between"><span><a target="_blank" rel="noopener" href="${esc(w.doi || 'https://openalex.org/' + shortOa(w.id))}">${esc(w.display_name)}</a>

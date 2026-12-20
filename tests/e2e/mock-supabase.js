@@ -13,7 +13,7 @@ const DB = window.__MOCK_DB__ = {
   ],
   allowlist: [{ email: 'pi@lab.org', role: 'admin', created_at: now() }, { email: 'stu@lab.org', role: 'member', created_at: now() }],
   access_log: [],
-  papers: [], paper_notes: [], paper_links: [], fields: [], field_items: [], digests: [], digest_items: [], glossary: [], tag_decisions: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
+  papers: [], paper_notes: [], paper_links: [], fields: [], field_items: [], digests: [], digest_items: [], glossary: [], tag_decisions: [], oa_cache: [], trend_jobs: [], products: [], product_projects: [], product_events: [], projects: [], project_versions: [], project_papers: [], project_updates: [],
 };
 const P1 = uuid(), P2 = uuid(), PR1 = uuid();
 DB.papers.push(
@@ -55,8 +55,10 @@ const DEFAULTS = {
     return { id: logId++, user_id: ME, email: me.email, role: me.role, site: 'portal', ip: '203.0.113.5', country: 'GB', user_agent: navigator.userAgent, geo: null, created_at: now() };
   },
   paper_links: () => ({ created_by: ME, created_at: now(), score: null, shared: null, note: null }),
+  trend_jobs: () => ({ id: uuid(), status: 'queued', done: 0, total: 0, message: null, requested_by: ME, requested_at: now() }),
+  oa_cache: () => ({ fetched_at: now() }),
 };
-const UNIQUE = { papers: [['id'], ['doi'], ['pmid'], ['arxiv_id']], paper_links: [['source_id', 'target_id', 'kind']], product_events: [['product_id', 'external_id']], product_projects: [['product_id', 'project_id']], paper_notes: [['paper_id', 'user_id']], project_papers: [['project_id', 'paper_id']], allowlist: [['email']], tag_decisions: [['kind', 'value']] };
+const UNIQUE = { papers: [['id'], ['doi'], ['pmid'], ['arxiv_id']], paper_links: [['source_id', 'target_id', 'kind']], product_events: [['product_id', 'external_id']], product_projects: [['product_id', 'project_id']], paper_notes: [['paper_id', 'user_id']], project_papers: [['project_id', 'paper_id']], allowlist: [['email']], tag_decisions: [['kind', 'value']], oa_cache: [['key']] };
 
 function snapshot(p, note) {
   const { last_change_note, version, created_at, updated_at, last_edited_by, ...snap } = p;

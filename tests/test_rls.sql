@@ -103,6 +103,38 @@ do $$ begin
 end $$;
 reset role;
 
+-- ---- saved OpenAlex answers and background trend jobs
+select set_config('request.jwt.claims','{"sub":"00000000-0000-0000-0000-00000000000b","role":"authenticated"}',false);
+set role authenticated;
+insert into oa_cache(key, url, body, expires_at) values ('k1', 'https://api.openalex.org/works?x', '{"meta":{"count":1}}', now() + interval '7 days');
+update oa_cache set body = '{"meta":{"count":2}}' where key = 'k1';
+insert into trend_jobs(q, year_from, year_to) values ('ecDNA', 2012, 2026);
+do $$ begin
+  assert (select count(*) from oa_cache) = 1, 'member reads saved answers';
+  assert (select requested_by from trend_jobs where q = 'ecDNA') = '00000000-0000-0000-0000-00000000000b', 'job requested as self';
+  begin insert into trend_jobs(q, year_from, year_to, status) values ('x', 2000, 2001, 'done'); assert false, 'member must not insert a finished job';
+  exception when insufficient_privilege then null; end;
+  begin insert into trend_jobs(q, year_from, year_to, requested_by) values ('x', 2000, 2001, '00000000-0000-0000-0000-00000000000a'); assert false, 'member must not queue as someone else';
+  exception when insufficient_privilege then null; end;
+  update trend_jobs set status = 'done';
+  assert (select status from trend_jobs where q = 'ecDNA') = 'queued', 'member must not change job status';
+  delete from oa_cache;
+  assert (select count(*) from oa_cache) = 1, 'member must not clear saved answers';
+end $$;
+reset role;
+set role service_role;
+update trend_jobs set status = 'running', started_at = now() where q = 'ecDNA';
+insert into oa_cache(key, url, body, expires_at) values ('k2', 'https://api.openalex.org/works?y', '{}', now()) on conflict (key) do update set body = excluded.body;
+reset role;
+set role anon;
+do $$ begin
+  begin perform 1 from oa_cache; assert false, 'anon oa_cache read should fail';
+  exception when insufficient_privilege then null; end;
+  begin perform 1 from trend_jobs; assert false, 'anon trend_jobs read should fail';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+
 -- ---- anon sees nothing
 reset role; set role anon;
 do $$ begin

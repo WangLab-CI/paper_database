@@ -87,7 +87,7 @@ await page.route('https://api.openalex.org/**', (route) => {
     const ys = Array.from({ length: 15 }, (_, i) => 2012 + i);
     const n = (y) => (u.includes('MERFISH') ? (y - 2011) * 3 : u.includes('"RNAi"') ? (2027 - y) * 2 : u.includes('primary_topic.id:T') ? 40 : 100);
     body = { group_by: ys.map((y) => ({ key: String(y), count: n(y) })) };
-  } else if (!u.includes('title_and_abstract') && u.includes('group_by=publication_year') && u.includes('from_publication_date') && !u.includes('primary_topic')) {
+  } else if (!u.includes('title_and_abstract') && u.includes('group_by=publication_year') && /(from|to)_publication_date/.test(u) && !u.includes('primary_topic')) {
     body = { group_by: Array.from({ length: 15 }, (_, i) => ({ key: String(2012 + i), count: 1e6 })) };   // all literature
   } else if (u.includes('group_by=primary_topic.id')) body = { group_by: [{ key: 'https://openalex.org/T200', key_display_name: 'Spatial tumour ecology', count: 600 }] };
   else if (u.includes('group_by=authorships.countries')) {
@@ -739,6 +739,30 @@ try {
   ok('field trends from all literature: growth, techniques (rising/declining, platforms), topics, countries, venues, landmarks');
 
   // OpenAlex rate-limits (429): the queue pauses and retries instead of failing the section
+  // every answer is now saved (browser + the lab's shared store): a second identical run sends nothing
+  const before = (await page.evaluate(() => window.__MOCK_DB__.oa_cache.length));
+  if (before < 30) throw new Error('answers not saved to the shared store: ' + before);
+  const sent = { n: 0 }; const countOa = (r) => { if (r.url().includes('api.openalex.org')) sent.n++; };
+  await page.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('oa2:')) localStorage.removeItem(k); });
+  page.on('request', countOa);
+  await go('#/');
+  await go('#/trends?q=spatial%2C+niche&from=2012&to=2026&lib=1');
+  await page.waitForSelector('#tr-status .tr-ptext:has-text("from the lab\'s saved results")');
+  await page.waitForSelector('#tr-tech tr.tech-row:has-text("Spatial transcriptomics")');
+  page.off('request', countOa);
+  if (sent.n) throw new Error(`${sent.n} OpenAlex requests although every answer was saved`);
+  // run in background: queued for the server job
+  await page.click('#tf-bg');
+  await page.waitForSelector('#tr-jobs tr:has-text("spatial, niche") .pill:has-text("queued")');
+  if (!(await page.evaluate(() => window.__MOCK_DB__.trend_jobs.some((j) => j.q === 'spatial, niche' && j.year_from === 2012 && j.year_to === 2026))))
+    throw new Error('background job not stored');
+  await page.evaluate(() => { const j = window.__MOCK_DB__.trend_jobs[0]; j.status = 'done'; j.done = j.total = 80; });
+  await go('#/'); await go('#/trends?q=spatial%2C+niche&from=2012&to=2026&lib=1');
+  await page.waitForSelector('#tr-jobs tr:has-text("spatial, niche") a:has-text("Open")');
+  await shot('trends-jobs');
+
+  // forget saved answers so the next runs really ask OpenAlex
+  await page.evaluate(() => { window.__MOCK_DB__.oa_cache.length = 0; for (const k of Object.keys(localStorage)) if (k.startsWith('oa2:')) localStorage.removeItem(k); });
   oaLimited = 2;
   await page.evaluate(() => { window.__OA_PACE_MS = 60; });                    // slow enough to watch the progress bar
   await page.fill('#tf [name=to]', '2025');
@@ -747,13 +771,14 @@ try {
   await page.waitForSelector('#tr-tech .loading:has-text("requests for this section done")');
   await page.locator('#tr-status').scrollIntoViewIfNeeded();
   await shot('trends-progress');
-  await page.waitForSelector('#tr-status .tr-ptext:has-text("Done:")', { timeout: 60000 });
+  await page.waitForSelector('#tr-status .tr-ptext:has-text("Done in")', { timeout: 60000 });
   await page.evaluate(() => { window.__OA_PACE_MS = 0; });
   await page.waitForSelector('#tr-overview p:has-text("works in 2012–2025")');
   await page.waitForSelector('#tr-tech tr.tech-row:has-text("RNAi / shRNA")', { timeout: 40000 });
   if (oaLimited !== 0) throw new Error('rate-limited request was not retried');
   if (await page.locator('#tr-tech .error').count()) throw new Error('rate limit surfaced as an error');
   // allowance used up (Retry-After of hours): stop at once, say when, and do not ask again after a reload
+  await page.evaluate(() => { window.__MOCK_DB__.oa_cache.length = 0; for (const k of Object.keys(localStorage)) if (k.startsWith('oa2:')) localStorage.removeItem(k); });
   oaExhausted = true;
   await page.fill('#tf [name=to]', '2023');
   await page.click('#tf button.primary');

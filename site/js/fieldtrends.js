@@ -92,13 +92,68 @@ const BLOCK_KEY = 'oa:blockedUntil';
 const storedBlock = () => { try { return +(globalThis.localStorage?.getItem(BLOCK_KEY) || 0); } catch { return 0; } };
 const storeBlock = (t) => { try { globalThis.localStorage?.setItem(BLOCK_KEY, String(t)); } catch { /* storage blocked */ } };
 
-export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries = 6, baseDelay = 2000, maxPause = 60000, cache = browserCache(), ttlHours = 72, onProgress = () => {} } = {}) {
-  let active = 0, pausedUntil = 0, strikes = 0, done = 0, cached = 0;
+// How long an answer stays valid. Counts for years that are over (up to two years
+// ago) barely change: 180 days. Anything that includes last year or this year: 7 days.
+export function ttlHoursFor(url, now = new Date()) {
+  const m = decodeURIComponent(url).match(/to_publication_date:(\d{4})/);
+  return m && +m[1] <= now.getFullYear() - 2 ? 180 * 24 : 7 * 24;
+}
+
+// SHA-256 of a URL, the key of the shared answer store (works in browsers and Node).
+export async function urlKey(url) {
+  const buf = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(url));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// remote: optional shared answer store, { getMany(keys) -> Map(key -> { body, expires_at }),
+// putMany([{ key, url, body, fetched_at, expires_at }]) }. Answers found there are not
+// fetched again; answers fetched from OpenAlex are saved there for the whole lab.
+export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries = 6, baseDelay = 2000, maxPause = 60000, cache = browserCache(), remote = null, onProgress = () => {} } = {}) {
+  let active = 0, pausedUntil = 0, strikes = 0, done = 0, cached = 0, saved = 0, looking = 0;
   // a long block seen earlier (even before a page reload) is respected without asking again
   let blockedUntil = storedBlock() > Date.now() ? storedBlock() : 0;
-  const failAll = () => { const err = new QuotaError(blockedUntil); while (queue.length) queue.shift().reject(err); progress(); };
-  const progress = () => { try { onProgress({ queued: queue.length + active, done, cached, pausedUntil, blockedUntil }); } catch { /* display only */ } };
   const queue = [];
+  const failAll = () => { const err = new QuotaError(blockedUntil); while (queue.length) queue.shift().reject(err); progress(); };
+  const progress = () => { try { onProgress({ queued: queue.length + active, done, cached, saved, looking, pausedUntil, blockedUntil }); } catch { /* display only */ } };
+
+  // ---- shared store: look up in batches, save in batches
+  let lookups = [], lookupTimer = null, saves = [], saveTimer = null;
+  const preparing = new Set();               // saves still hashing their key
+  const flushLookups = async () => {
+    const batch = lookups; lookups = []; lookupTimer = null;
+    let found = new Map();
+    try {
+      const keys = await Promise.all(batch.map((b) => urlKey(b.url)));
+      batch.forEach((b, i) => (b.key = keys[i]));
+      for (let i = 0; i < keys.length; i += 100) {
+        const part = await remote.getMany(keys.slice(i, i + 100));
+        for (const [k, v] of part) found.set(k, v);
+      }
+    } catch { found = new Map(); }             // store unavailable: fall back to OpenAlex
+    for (const b of batch) {
+      looking--;
+      const hit = b.key && found.get(b.key);
+      if (hit && new Date(hit.expires_at) > new Date()) {
+        saved++;
+        cache.set(b.url, hit.body, Math.max(1, (new Date(hit.expires_at) - Date.now()) / 3600e3));
+        b.resolve(hit.body);
+      } else enqueue(b);
+    }
+    progress();
+  };
+  const flushSaves = async () => {
+    const batch = saves; saves = []; saveTimer = null;
+    if (!batch.length) return;
+    try { await remote.putMany(batch); } catch { /* saving is best effort */ }
+  };
+  const save = async (url, body) => {
+    if (!remote) return;
+    const now = new Date();
+    saves.push({ key: await urlKey(url), url, body, fetched_at: now.toISOString(), expires_at: new Date(now.getTime() + ttlHoursFor(url, now) * 3600e3).toISOString() });
+    if (saves.length >= 20) flushSaves(); else if (!saveTimer) saveTimer = setTimeout(flushSaves, 1500);
+  };
+
+  // ---- OpenAlex queue
   const run = () => {
     if (active >= concurrency || !queue.length) return;
     const wait = pausedUntil - Date.now();
@@ -111,7 +166,13 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries
   const attempt = async (job) => {
     try {
       const r = await fetchFn(job.url);
-      if (r.ok) { strikes = 0; const j = await r.json(); cache.set(job.url, j, ttlHours); done++; job.resolve(j); return; }
+      if (r.ok) {
+        strikes = 0;
+        const j = await r.json();
+        cache.set(job.url, j, ttlHoursFor(job.url));
+        const sp = save(job.url, j); preparing.add(sp); sp.finally(() => preparing.delete(sp));
+        done++; job.resolve(j); return;
+      }
       const ra = +(r.headers?.get?.('Retry-After') || 0);
       if (r.status === 429 && ra * 1000 > maxPause) {          // allowance used up: stop instead of waiting hours
         blockedUntil = Date.now() + ra * 1000;
@@ -133,17 +194,33 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries
       job.reject(new Error(`OpenAlex could not be reached (${e.message || e})`));
     }
   };
+  const enqueue = (job) => {
+    if (blockedUntil > Date.now()) { job.reject(new QuotaError(blockedUntil)); return; }
+    queue.push(job); progress(); run();
+  };
   const get = (url) => {
     const hit = cache.get(url);
-    if (hit) { cached++; return Promise.resolve(hit); }
-    if (blockedUntil > Date.now()) return Promise.reject(new QuotaError(blockedUntil));
-    return new Promise((resolve, reject) => { queue.push({ url, resolve, reject, n: 0 }); progress(); run(); });
+    if (hit) { cached++; queueMicrotask(progress); return Promise.resolve(hit); }
+    return new Promise((resolve, reject) => {
+      const job = { url, resolve, reject, n: 0 };
+      if (!remote) { enqueue(job); return; }
+      looking++; lookups.push(job); progress();
+      if (!lookupTimer) lookupTimer = setTimeout(flushLookups, 40);
+    });
   };
   const groupBy = async (filter, key, perPage = 200) => {
     const j = await get(`${OA}?filter=${encodeURIComponent(filter)}&group_by=${key}&per_page=${perPage}`);
     return (j.group_by || []).map((g) => ({ key: g.key, name: g.key_display_name, count: g.count }));
   };
   const years = async (filter) => new Map((await groupBy(filter, 'publication_year')).map((g) => [+g.key, g.count]));
+  // Works per year for a filter WITHOUT dates, as two requests that do not depend on the
+  // year range chosen: all years up to two years ago (kept 180 days), and last year
+  // onwards (kept 7 days). Changing the range, or a new year, only re-fetches the recent part.
+  const yearsAll = async (filter) => {
+    const cut = new Date().getFullYear() - 1;
+    const [a, r] = await Promise.all([years(`${filter},to_publication_date:${cut - 1}-12-31`), years(`${filter},from_publication_date:${cut}-01-01`)]);
+    return new Map([...a, ...r]);
+  };
   const count = async (filter) => (await get(`${OA}?filter=${encodeURIComponent(filter)}&per-page=1&select=id`)).meta?.count ?? 0;
   // One page of works matching a filter, e.g. the papers behind a row of the Trends page.
   const works = async (filter, { sort = 'cited_by_count:desc', page = 1, perPage = 10 } = {}) => {
@@ -151,7 +228,9 @@ export function makeClient({ fetchFn = fetch, concurrency = 1, pace = 500, tries
     return { count: j.meta?.count ?? 0, results: j.results || [] };
   };
   const top = async (filter, n = 3) => (await get(`${OA}?filter=${encodeURIComponent(filter)}&sort=cited_by_count:desc&per-page=${n}&select=id,doi,display_name,publication_year,cited_by_count,authorships,primary_location`)).results || [];
-  return { get, groupBy, years, count, top, works, blockedUntil: () => (blockedUntil > Date.now() ? blockedUntil : 0) };
+  // wait for every answer fetched so far to reach the shared store
+  const flush = async () => { await Promise.all([...preparing]); clearTimeout(saveTimer); await flushSaves(); };
+  return { get, groupBy, years, yearsAll, count, top, works, flush, blockedUntil: () => (blockedUntil > Date.now() ? blockedUntil : 0) };
 }
 
 // ---------------------------------------------------------------- pure metrics
@@ -179,10 +258,12 @@ export const platformsOf = (cls) => PLATFORMS.filter((p) => p.cls === cls).map((
 
 // Small URL → JSON cache in localStorage (per browser). Silently does nothing when
 // storage is blocked or full.
-export function browserCache(prefix = 'oa:') {
+export function browserCache(prefix = 'oa2:') {
   const ls = (() => { try { return globalThis.localStorage || null; } catch { return null; } })();
   const mem = new Map();
   const keyOf = (url) => prefix + url;
+  // answers saved by an older version of the page (different keys) are dropped once
+  try { if (ls) for (let i = ls.length - 1; i >= 0; i--) { const k = ls.key(i); if (k?.startsWith('oa:') && k !== 'oa:blockedUntil') ls.removeItem(k); } } catch { /* storage blocked */ }
   return {
     get(url) {
       if (mem.has(url)) return mem.get(url);
@@ -208,4 +289,80 @@ export function browserCache(prefix = 'oa:') {
       }
     },
   };
+}
+
+// ------------------------------------------------------------ data for the Trends page
+// The page and the background job (scripts/trend-jobs.mjs) call these same functions,
+// so the job fetches exactly the answers the page will look for.
+export const ALL_LIT = 'type:article|review|preprint';
+export const fieldBase = (q) => trendFilter({ keywords: q });
+const shortId = (u) => String(u || '').replace('https://openalex.org/', '');
+
+// works per year: the field, and all literature (for "per million works")
+export async function overviewData(oa, q) {
+  const [fy, ay] = await Promise.all([oa.yearsAll(fieldBase(q)), oa.yearsAll(ALL_LIT)]);
+  return { fy, ay };
+}
+
+// works per year naming each technique (independent of the year range)
+export async function techniquesData(oa, q) {
+  return Promise.all(Object.keys(TECH_QUERIES).map(async (name) => ({ name, ys: await oa.yearsAll(`${fieldBase(q)},${searchFilter(TECH_QUERIES[name])}`) })));
+}
+
+// works per year naming each platform of a technique class
+export async function platformsData(oa, q, cls) {
+  return Promise.all(platformsOf(cls).map(async (p) => ({ ...p, ys: await oa.yearsAll(`${fieldBase(q)},${searchFilter(p.q)}`) })));
+}
+
+// the field's 15 largest primary topics in the range, each with works per year
+export async function topicsData(oa, q, from, to) {
+  const top = (await oa.groupBy(trendFilter({ keywords: q, from, to }), 'primary_topic.id', 25)).filter((g) => g.name).slice(0, 15);
+  return Promise.all(top.map(async (g) => ({ ...g, id: shortId(g.key), ys: await oa.yearsAll(`${fieldBase(q)},primary_topic.id:${shortId(g.key)}`) })));
+}
+
+// Countries: an early and a recent period of equal length (complete years only), and
+// one column per recent year.
+export function geoPeriods(from, to, now = new Date()) {
+  const lastFull = Math.min(to, now.getFullYear() - 1);
+  const span = Math.max(1, Math.min(5, Math.floor((lastFull - from + 1) / 2)));
+  return { lastFull, e0: from, e1: from + span - 1, l0: lastFull - span + 1, l1: lastFull, recent: yearRange(Math.max(from, to - 4), to) };
+}
+export async function geoData(oa, q, from, to) {
+  const P = geoPeriods(from, to);
+  const f = (a, b) => trendFilter({ keywords: q, from: a, to: b });
+  const [all, e, l, ...perYear] = await Promise.all([f(from, to), f(P.e0, P.e1), f(P.l0, P.l1), ...P.recent.map((y) => f(y, y))]
+    .map((x) => oa.groupBy(x, 'authorships.countries', 50)));
+  return { ...P, all, e, l, perYear };
+}
+
+// institutions and authors, last five years
+export async function whoData(oa, q, to) {
+  const f = trendFilter({ keywords: q, from: to - 4, to });
+  const [inst, au] = await Promise.all([oa.groupBy(f, 'authorships.institutions.id', 25), oa.groupBy(f, 'authorships.author.id', 25)]);
+  return { f, inst, au };
+}
+
+// journals / servers and publication types
+export async function venuesData(oa, q, from, to) {
+  const base = trendFilter({ keywords: q, from, to });
+  const [src, type] = await Promise.all([oa.groupBy(base, 'primary_location.source.id', 20), oa.groupBy(base, 'type', 10)]);
+  return { base, src, type };
+}
+
+// the three most-cited works in each five-year period
+export async function landmarksData(oa, q, from, to) {
+  const bins = [];
+  for (let a = from; a <= to; a += 5) bins.push([a, Math.min(a + 4, to)]);
+  const res = await Promise.all(bins.map(([a, b]) => oa.top(trendFilter({ keywords: q, from: a, to: b }), 3)));
+  return { bins, res };
+}
+
+// Everything the page shows on opening (platform breakdowns and paper lists are
+// fetched when clicked). Small sections first.
+export async function gatherTrends(oa, { q, from, to }) {
+  const overview = await overviewData(oa, q);
+  const [geo, who, venues, landmarks, topics, techniques] = await Promise.all([
+    geoData(oa, q, from, to), whoData(oa, q, to), venuesData(oa, q, from, to), landmarksData(oa, q, from, to),
+    topicsData(oa, q, from, to), techniquesData(oa, q)]);
+  return { overview, geo, who, venues, landmarks, topics, techniques };
 }

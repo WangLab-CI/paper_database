@@ -1,0 +1,35 @@
+name: Trend analyses
+
+# Runs analyses queued with "Run in background" on the portal's Trends page and saves
+# every OpenAlex answer in the lab's shared store, so the page opens them instantly.
+on:
+  schedule:
+    - cron: '*/15 * * * *'    # every 15 minutes (GitHub may start scheduled runs a few minutes late)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trend-jobs
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run queued analyses
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://svdushruibzmvgcilxux.supabase.co' }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_SERVICE_KEY" ]; then
+            echo "::warning::Secret SUPABASE_SERVICE_KEY is not set in this repository - background analyses cannot run. See docs/SETUP.md > Background trend analyses."
+            exit 0
+          fi
+          node scripts/trend-jobs.mjs
