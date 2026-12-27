@@ -114,7 +114,7 @@ export async function trendsView(root, { params }) {
     if (!d.q.trim()) { form.q.focus(); return; }
     try {
       check(await sb.from('trend_jobs').insert({ q: d.q.trim(), year_from: +d.from, year_to: +d.to }));
-      toast('Queued. The lab server picks it up within about 15 minutes; you can close this tab.', 'ok', 7000);
+      toast('Queued. A scheduled GitHub job picks it up, usually within 15 minutes to a few hours; you can close this tab.', 'ok', 8000);
       jobsList(root);
     } catch (err) { fail(err, /trend_jobs/.test(err.message) ? 'Run in background (re-run the latest supabase/schema.sql first)' : 'Run in background'); }
   };
@@ -131,11 +131,14 @@ async function jobsList(root) {
   const label = { queued: 'queued', running: 'running', done: 'ready', failed: 'failed', waiting: 'waiting for OpenAlex' };
   el.hidden = false;
   el.innerHTML = `<h3>Background analyses</h3>
-    <p class="muted small">Run on the lab's server by a GitHub job about every 15 minutes, so they continue after you close the tab. Results are saved for the whole lab.</p>
+    <p class="muted small">Run by a scheduled GitHub job, so they continue after you close the tab; results are saved for the whole lab.
+      GitHub starts scheduled jobs late when it is busy, so a queued analysis can wait from 15 minutes to a few hours.</p>
     <table class="tbl small"><thead><tr><th>Field terms</th><th>Years</th><th>Status</th><th>Requested</th><th></th></tr></thead><tbody>
     ${data.map((j) => `<tr><td>${esc(j.q)}</td><td>${j.year_from}–${j.year_to}</td>
       <td><span class="pill ${j.status === 'done' ? 'new' : j.status === 'failed' ? 'rep' : ''}">${label[j.status] || esc(j.status)}</span>
-        ${j.total ? `<span class="muted">${j.done || 0}/${j.total}</span>` : ''} ${j.message ? `<div class="muted">${esc(j.message)}</div>` : ''}</td>
+        ${j.total ? `<span class="muted">${j.done || 0}/${j.total}</span>` : ''} ${j.message ? `<div class="muted">${esc(j.message)}</div>` : ''}
+        ${j.status === 'queued' && Date.now() - new Date(j.requested_at) > 6 * 3600e3 ? `<div class="error">Not picked up after ${Math.floor((Date.now() - new Date(j.requested_at)) / 3600e3)} h: the background runner is probably not set up
+          (repository secret <code>SUPABASE_SERVICE_KEY</code>). You can run it in this tab with “Analyse the literature” meanwhile.</div>` : ''}</td>
       <td>${fmtDate(j.requested_at)}</td>
       <td>${j.status === 'done' ? `<a class="button small" href="#/trends?${new URLSearchParams({ q: j.q, from: j.year_from, to: j.year_to, lib: '1' })}">Open</a>` : ''}
         <button type="button" class="ghost small" data-deljob="${j.id}" title="Remove from the list">✕</button></td></tr>`).join('')}</tbody></table>`;

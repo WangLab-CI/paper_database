@@ -29,7 +29,7 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
-            echo "::warning::Secret SUPABASE_SERVICE_KEY is not set in this repository - background analyses cannot run. See docs/SETUP.md > Background trend analyses."
-            exit 0
+            echo "::error::Secret SUPABASE_SERVICE_KEY is not available to this workflow, so queued analyses cannot run. Add it under Settings > Secrets and variables > Actions > Repository secrets (or give an organization secret access to this repository). See docs/SETUP.md > Background trend analyses."
+            exit 1
           fi
           node scripts/trend-jobs.mjs
