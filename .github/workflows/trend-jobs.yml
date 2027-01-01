@@ -29,7 +29,9 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
-            echo "::error::Secret SUPABASE_SERVICE_KEY is not available to this workflow, so queued analyses cannot run. Add it under Settings > Secrets and variables > Actions > Repository secrets (or give an organization secret access to this repository). See docs/SETUP.md > Background trend analyses."
-            exit 1
+            # skipped without failing, so GitHub does not email a failure every few hours; the Trends page
+            # flags analyses that stay queued
+            echo "::warning::Secret SUPABASE_SERVICE_KEY is not available to this workflow, so queued analyses cannot run. Add it under Settings > Secrets and variables > Actions > Repository secrets (or give an organization secret access to this repository). See docs/SETUP.md > Background trend analyses."
+            exit 0
           fi
           node scripts/trend-jobs.mjs
