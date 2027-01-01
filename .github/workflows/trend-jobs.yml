@@ -26,7 +26,7 @@ jobs:
       - name: Run queued analyses
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://svdushruibzmvgcilxux.supabase.co' }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY || secrets.SUPABASE }}
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
             # skipped without failing, so GitHub does not email a failure every few hours; the Trends page

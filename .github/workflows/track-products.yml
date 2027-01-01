@@ -41,7 +41,7 @@ jobs:
       - name: Check literature, product pages and news feeds
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://svdushruibzmvgcilxux.supabase.co' }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY || secrets.SUPABASE }}
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
             echo "::warning::Secret SUPABASE_SERVICE_KEY is not set - skipping. See docs/SETUP.md > Technology tracking."
