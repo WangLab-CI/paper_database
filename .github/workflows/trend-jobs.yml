@@ -27,6 +27,8 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://svdushruibzmvgcilxux.supabase.co' }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY || secrets.SUPABASE }}
+          OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}      # optional: the lab's own OpenAlex allowance
+          OPENALEX_MAILTO: ${{ secrets.OPENALEX_MAILTO }}        # optional: contact email for OpenAlex
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
             # skipped without failing, so GitHub does not email a failure every few hours; the Trends page

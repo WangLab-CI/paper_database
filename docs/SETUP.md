@@ -152,6 +152,8 @@ The Trends page saves every OpenAlex answer in the table `oa_cache`, shared by t
 
 **Run in background** on the Trends page queues an analysis in `trend_jobs`. The GitHub workflow **Trend analyses** (`.github/workflows/trend-jobs.yml`, every 15 minutes) runs queued analyses with `scripts/trend-jobs.mjs`, which makes the same requests the page would (including platform breakdowns) and saves them. The tab can be closed; open the analysis from the "Background analyses" list when it says *ready*. If OpenAlex asks to wait (allowance used up), the job is marked *waiting* and continues automatically after that time.
 
+GitHub's machines share network addresses with many other users, so OpenAlex may refuse anonymous requests from them for hours. Optional repository secrets `OPENALEX_API_KEY` (a free key from openalex.org) and/or `OPENALEX_MAILTO` (a contact email) make the job's requests count against the lab's own allowance; they are added to requests only, never saved.
+
 Needs: the latest `supabase/schema.sql` run once, and the repository secret `SUPABASE_SERVICE_KEY` (the Supabase **Secret** key, `sb_secret_…`) in this repository: Settings → Secrets and variables → Actions → New repository secret. The same secret also enables Technology tracking.
 
 ## Optional: page reader for article links (`resolve-url`)

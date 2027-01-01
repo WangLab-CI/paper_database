@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runJobs } from '../scripts/trend-jobs.mjs';
+import { runJobs, withOpenAlexAuth } from '../scripts/trend-jobs.mjs';
 import { makeClient, gatherTrends } from '../site/js/fieldtrends.js';
 
 // a fake Supabase (trend_jobs + oa_cache over REST) and a fake OpenAlex
@@ -55,4 +55,10 @@ test('background job waits when OpenAlex says the allowance is used up', async (
   assert.equal(f.db.jobs[0].status, 'waiting');
   assert.ok(new Date(f.db.jobs[0].not_before) > new Date());
   assert.match(f.db.jobs[0].message, /continues automatically/);
+});
+
+test('OpenAlex identification is added to requests only', () => {
+  assert.equal(withOpenAlexAuth('https://api.openalex.org/works?filter=x', { apiKey: 'k1', mailto: 'lab@x.org' }), 'https://api.openalex.org/works?filter=x&api_key=k1&mailto=lab%40x.org');
+  assert.equal(withOpenAlexAuth('https://api.openalex.org/works?filter=x', {}), 'https://api.openalex.org/works?filter=x');
+  assert.equal(withOpenAlexAuth('https://x.supabase.co/rest/v1/oa_cache', { apiKey: 'k1' }), 'https://x.supabase.co/rest/v1/oa_cache');
 });

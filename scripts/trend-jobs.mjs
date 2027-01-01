@@ -5,6 +5,9 @@
 // instant, and later analyses only fetch what is new or expired.
 //
 // Env: SUPABASE_URL, SUPABASE_SERVICE_KEY (secret key: bypasses Row Level Security).
+// Optional: OPENALEX_API_KEY and/or OPENALEX_MAILTO, added to every OpenAlex request so
+// it counts against the lab's own allowance rather than the shared one of GitHub's
+// machines. They are added when sending only, never to the saved URLs.
 import { makeClient, gatherTrends, platformsData, TECH_QUERIES, QuotaError, yearRange } from '../site/js/fieldtrends.js';
 
 const BUDGET_MS = 50 * 60 * 1000;          // leave time before the workflow's 60-minute limit
@@ -78,8 +81,17 @@ export async function runJobs({ url, key, fetchFn = fetch, oaFetch = fetchFn, pa
   return summary;
 }
 
+// Adds the lab's OpenAlex identification to a request URL (not to the cache key).
+export function withOpenAlexAuth(url, { apiKey = '', mailto = '' } = {}) {
+  if (!url.includes('api.openalex.org')) return url;
+  const extra = [apiKey && `api_key=${encodeURIComponent(apiKey)}`, mailto && `mailto=${encodeURIComponent(mailto)}`].filter(Boolean).join('&');
+  return extra ? `${url}${url.includes('?') ? '&' : '?'}${extra}` : url;
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const url = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_KEY;
   if (!url || !key) { console.log('::warning::SUPABASE_URL / SUPABASE_SERVICE_KEY not set - nothing to do.'); process.exit(0); }
-  runJobs({ url, key }).catch((e) => { console.error(e); process.exit(1); });
+  const auth = { apiKey: process.env.OPENALEX_API_KEY || '', mailto: process.env.OPENALEX_MAILTO || '' };
+  console.log(`OpenAlex identification: ${auth.apiKey ? 'API key' : 'no API key'}${auth.mailto ? ', contact email' : ''}`);
+  runJobs({ url, key, oaFetch: (u) => fetch(withOpenAlexAuth(u, auth)) }).catch((e) => { console.error(e); process.exit(1); });
 }
